@@ -14,6 +14,9 @@ return {
 			opts = {
 				default = {
 					dir_path = vim.fn.stdpath("data") .. "/codecompanion/images",
+					-- 关闭 img-clip 的警告提示：它全局劫持了 vim.paste，任何非图片的
+					-- 终端粘贴都会先报 "Content is not an image." 再回落到原生粘贴。
+					verbose = false,
 				},
 				filetypes = {
 					codecompanion = {
