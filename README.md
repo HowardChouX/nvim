@@ -1,6 +1,6 @@
 # Neovim Configuration
 
-一个现代化的 Neovim 0.11+ 配置，使用 Lua 编写，以 AI 编程助手为核心，集成 CodeCompanion 和完整的 MCP 支持。
+一个现代化的 Neovim 0.12+ 配置，使用 Lua 编写，以 AI 编程助手为核心：CodeCompanion + Claude Code (ACP)。
 
 ## 目录
 
@@ -49,7 +49,7 @@ nvim
 ### AI 编程助手
 | 插件 | 描述 |
 |------|------|
-| [codecompanion.nvim](https://github.com/olimorris/codecompanion.nvim) | AI 聊天编程助手，支持 MCP |
+| [codecompanion.nvim](https://github.com/olimorris/codecompanion.nvim) | AI 聊天编程助手（Claude Code over ACP） |
 
 ### 文件搜索和模糊查找
 | 插件 | 描述 |
@@ -148,7 +148,7 @@ nvim
 | 类型 | 工具 |
 |------|------|
 | LSP 服务器 | lua_ls, pyright, clangd, jdtls, vtsls, vue_ls, html, cssls, emmet_language_server, jsonls, yamlls, marksman, bashls, dockerls, eslint |
-| 格式化器 | stylua, black, clang-format, google-java-format, sql-formatter, prettier |
+| 格式化器 | stylua, black, clang-format, sql-formatter, prettier（Java 由 jdtls 的 Eclipse formatter 处理） |
 | 静态检查 | shellcheck（供 bashls 使用） |
 
 ---
@@ -195,12 +195,12 @@ nvim
 
 ### 6. codecompanion.nvim - AI 编程助手
 
-**功能**: 强大的 AI 编程助手，支持多种 AI 模型和 MCP 工具集成，可进行聊天、代码编辑、文件操作等。
+**功能**: 通过 Claude Code (ACP) 提供聊天、代码编辑、文件操作、Web 搜索等能力。模型、规则、技能与权限由 Claude Code 自己管理，本配置不注入外部 MCP 服务器。
 
 **快捷键**:
 | 快捷键 | 功能 |
 |--------|------|
-| `<leader>cc` | 打开/关闭 CodeCompanion 聊天窗口 |
+| `<leader>c` | 打开/关闭 CodeCompanion 聊天窗口 |
 | `v` + `ga` | 将选中文本添加到聊天 |
 | `<CR>` | 发送消息（聊天窗口内） |
 | `<C-c>` | 关闭聊天窗口 |
@@ -209,15 +209,9 @@ nvim
 | `gc` | 插入代码块 |
 | `gy` | 复制代码 |
 
-**MCP 服务器集成**:
-| 服务器 | 功能 |
-|--------|------|
-| filesystem | 文件系统操作（读/写/删除文件） |
-| memory | 持久化记忆存储 |
-| sequential-thinking | 复杂推理和思考能力 |
-| tavily | AI 优化的网络搜索 |
-| fetch | HTTP 请求/网页内容获取 |
-| time | 时间相关工具 |
+**MCP 与权限**:
+MCP 服务器、规则文件（CLAUDE.md）、技能与权限模式全部由 Claude Code 自己加载和管理，
+本配置不注入任何 MCP 服务器。聊天窗口内按 `Shift-Tab` 循环切换 ACP 权限模式。
 
 **触发前缀**:
 | 前缀 | 功能 |
@@ -238,10 +232,7 @@ nvim
 |--------|------|
 | `<leader>ff` | 查找文件 (Find Files) |
 | `<leader>fg` | 全局搜索 (Live Grep) |
-| `<leader>fb` | 查找缓冲区 |
-| `<leader>fh` | 查找帮助标签 |
-| `<F1>` | 显示所有快捷键列表 |
-| `<leader>rf` | 查找最近文件 |
+| `<F1>` | 显示所有快捷键列表（也可在 dashboard 里用 `r` 打开最近文件） |
 
 **特性**:
 - 支持 ripgrep 和 fd
@@ -361,7 +352,7 @@ lua, vim, vimdoc, toml, python, cpp, c, json, yaml, bash, markdown, markdown_inl
 | Lua | stylua |
 | Python | black |
 | C/C++ | clang-format |
-| Java | google-java-format |
+| Java | jdtls（Eclipse formatter） |
 | SQL | sql-formatter |
 | JavaScript / TypeScript / React / Vue / HTML / CSS / JSON | prettier |
 
@@ -514,6 +505,8 @@ lua, vim, vimdoc, toml, python, cpp, c, json, yaml, bash, markdown, markdown_inl
 | `<C-z>` | 撤销 |
 | `H/L` | 跳转到行首/行尾 |
 | `tt` / `bb` | 上/下翻页 |
+| `<C-w><` / `<C-w>>` | 当前窗口宽 −/+ 5%（数字前缀可叠加） |
+| `<C-w>-` / `<C-w>+` | 当前窗口高 −/+ 5%（数字前缀可叠加） |
 | `<Esc>` (终端) | 退出终端模式 |
 
 ### 文件操作
@@ -536,7 +529,7 @@ lua, vim, vimdoc, toml, python, cpp, c, json, yaml, bash, markdown, markdown_inl
 | `<leader>n` | 下一个诊断信息 |
 | `<leader>p` | 上一个诊断信息 |
 | `<leader>t` | 切换代码大纲 (Aerial) |
-| `ff` | 快速单词跳转 (Hop) |
+| `<leader>hw` | 快速单词跳转 (Hop) |
 
 ### 代码编辑
 | 快捷键 | 功能 |
@@ -546,10 +539,25 @@ lua, vim, vimdoc, toml, python, cpp, c, json, yaml, bash, markdown, markdown_inl
 | `<C-M-Up>` | 多光标：在上方添加光标 |
 | `<C-M-Down>` | 多光标：在下方添加光标 |
 
+### 调试 (DAP)
+| 快捷键 | 功能 |
+|--------|------|
+| `F5` | 启动 / 继续 |
+| `F10` | 单步跳过 |
+| `F11` | 单步进入 |
+| `F12` | 单步返回 |
+| `<leader>db` | 切换断点 |
+| `<leader>du` | 开关 DAP 面板 |
+| `<leader>dr` | 开关 REPL |
+| `<leader>dx` | 终止调试 |
+| `<leader>dt` | Java：调试最近的测试方法 |
+| `<leader>dT` | Java：调试整个测试类 |
+| `<leader>dp` | Java：选择要调试的测试 |
+
 ### AI 助手
 | 快捷键 | 功能 |
 |--------|------|
-| `<leader>cc` | 打开 CodeCompanion 聊天 |
+| `<leader>c` | 打开 CodeCompanion 聊天 |
 | `<leader><tab>` | 打开仪表盘 |
 | `v` + `ga` | 将选中文本添加到聊天 |
 
@@ -564,9 +572,9 @@ lua, vim, vimdoc, toml, python, cpp, c, json, yaml, bash, markdown, markdown_inl
 
 | 依赖 | 用途 | 安装 (Arch Linux) |
 |------|------|-------------------|
-| Neovim 0.11+ | 编辑器 | `pacman -S neovim` |
+| Neovim 0.12+ | 编辑器 | `pacman -S neovim` |
 | Git | 插件管理 | `pacman -S git` |
-| Node.js | LSP/MCP 服务器 | `pacman -S nodejs` |
+| Node.js | LSP 服务器 | `pacman -S nodejs` |
 | gcc | Treesitter 编译 | `pacman -S gcc` |
 | ripgrep | Telescope 搜索 | `pacman -S ripgrep` |
 | fd | Telescope 文件搜索 | `pacman -S fd` |

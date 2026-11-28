@@ -80,23 +80,24 @@ vim.keymap.set("n", "<leader>ld", "<Cmd>Lspsaga show_line_diagnostics<CR>", {
 vim.keymap.set("n", "<F2>", function()
 	vim.lsp.buf.rename()
 end, { desc = "全局重命名变量 (Rename) --LSP" })
-vim.keymap.set(
-	"n",
-	"<leader>n",
-	"<Cmd>Lspsaga diagnostic_jump_next<CR>",
-	{ desc = "跳转到下一个诊断 (Next Diagnostic) --插件(Lspsaga)" }
-)
+-- 只在 error / warning 之间跳转：jdtls 会把 // TODO 注释报成 severity=Info 的
+-- 任务标记（code 536871362），默认的跳转会把它们一起跳到，很吵。
+local DIAG_JUMP_SEVERITY = {
+	vim.diagnostic.severity.ERROR,
+	vim.diagnostic.severity.WARN,
+}
 
-vim.keymap.set(
-	"n",
-	"<leader>p",
-	"<Cmd>Lspsaga diagnostic_jump_prev<CR>",
-	{ desc = "跳转到上一个诊断 (Prev Diagnostic) --插件(Lspsaga)" }
-)
+vim.keymap.set("n", "<leader>n", function()
+	require("lspsaga.diagnostic"):goto_next({ severity = DIAG_JUMP_SEVERITY })
+end, { desc = "跳转到下一个诊断(仅 error/warning) (Next Diagnostic) --插件(Lspsaga)" })
+
+vim.keymap.set("n", "<leader>p", function()
+	require("lspsaga.diagnostic"):goto_prev({ severity = DIAG_JUMP_SEVERITY })
+end, { desc = "跳转到上一个诊断(仅 error/warning) (Prev Diagnostic) --插件(Lspsaga)" })
 
 -- Conform 插件快捷键
 vim.keymap.set("n", "<leader>ft", function()
-	require("conform").format({ async = true, lsp_format = "fallback" })
+	require("conform").format({ async = true })
 end, { desc = "格式化代码 (Format Code) --插件(Conform)" })
 
 -- Bufferline 插件快捷键
@@ -126,6 +127,13 @@ end, {
 	desc = "关闭当前缓冲区 (Delete Buffer) --插件(Bufferline)",
 })
 
+-- 按标签位置跳转：<leader>1 = 第一个文件标签，<leader>9 = 第九个
+for i = 1, 9 do
+	vim.keymap.set("n", "<leader>" .. i, "<Cmd>BufferLineGoToBuffer " .. i .. "<CR>", {
+		desc = ("跳转到第 %d 个文件标签 (Go to Tab %d) --插件(Bufferline)"):format(i, i),
+	})
+end
+
 -- Yazi 插件快捷键
 vim.keymap.set("n", "<leader>e", "<cmd>Yazi<CR>", {
 	desc = "打开文件管理器 (Open yazi) --插件(Yazi)",
@@ -134,11 +142,14 @@ vim.keymap.set("n", "<leader>e", "<cmd>Yazi<CR>", {
 -- Aerial 插件快捷键
 vim.keymap.set("n", "<leader>t", function()
 	local ok, aerial = pcall(require, "aerial")
-	if ok then
-		aerial.toggle({ focus = true })
-	else
+	if not ok then
 		vim.notify("aerial.nvim 插件未加载", vim.log.levels.WARN)
+		return
 	end
+	-- 从主编辑窗口打开，避免从窄面板里分裂出更窄的大纲窗口
+	require("core.windows").run_from_main_window(function()
+		aerial.toggle({ focus = true })
+	end)
 end, {
 	desc = "打开/关闭大纲 (Toggle Outline) --插件(Aerial)",
 })
@@ -147,7 +158,13 @@ end, {
 vim.keymap.set({ "n", "v" }, "<leader><tab>", "<cmd>Dashboard<CR>", {
 	desc = "打开仪表盘 (Open Dashboard) --插件(Dashboard)",
 })
-vim.keymap.set({ "n", "v" }, "<leader>c", "<cmd>CodeCompanionChat Toggle<CR>", {
+vim.keymap.set({ "n", "v" }, "<leader>c", function()
+	-- 从主编辑窗口打开，避免聊天窗口继承 dapui 等窄面板的宽度；
+	-- 打开后焦点留在聊天窗口，方便直接输入。
+	require("core.windows").run_from_main_window(function()
+		vim.cmd("CodeCompanionChat Toggle")
+	end, { restore_focus = false })
+end, {
 	desc = "CodeCompanion 聊天窗口 (Toggle Chat) --插件(CodeCompanion)",
 })
 vim.keymap.set("v", "ga", "<cmd>CodeCompanionChat Add<CR>", {
@@ -177,6 +194,29 @@ vim.keymap.set(
 	[[<C-\><C-n>]],
 	{ noremap = true, silent = true, desc = "终端模式 -> 普通模式 (Terminal -> Normal) --系统" }
 )
+
+-- 窗口尺寸：保留原生 <C-w>< > - + 的按键，但步长从 1 列/行改为屏幕的 5%
+-- 数字前缀可叠加，如 2<C-w>> 一次加宽 10%。
+local function resize_window(axis, sign)
+	return function()
+		local total = axis == "width" and vim.o.columns or vim.o.lines
+		local step = math.max(1, math.floor(total * 0.05 + 0.5))
+		local count = vim.v.count > 0 and vim.v.count or 1
+		local delta = step * count * sign
+		pcall(function()
+			if axis == "width" then
+				vim.cmd("vertical resize " .. (vim.fn.winwidth(0) + delta))
+			else
+				vim.cmd("resize " .. (vim.fn.winheight(0) + delta))
+			end
+		end)
+	end
+end
+
+vim.keymap.set("n", "<C-w><", resize_window("width", -1), { desc = "窗口变窄 5% (Narrower) --自定义" })
+vim.keymap.set("n", "<C-w>>", resize_window("width", 1), { desc = "窗口加宽 5% (Wider) --自定义" })
+vim.keymap.set("n", "<C-w>-", resize_window("height", -1), { desc = "窗口变矮 5% (Shorter) --自定义" })
+vim.keymap.set("n", "<C-w>+", resize_window("height", 1), { desc = "窗口加高 5% (Taller) --自定义" })
 
 -- Noice.nvim：dismiss 通知
 vim.keymap.set("n", "<leader>dn", function()

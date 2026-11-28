@@ -23,13 +23,18 @@ return {
 		"BufferLineCycleNext",
 		"BufferLinePickClose",
 		"BufferLineCloseOthers",
+		"BufferLineGoToBuffer",
 	},
 	dependencies = { "nvim-tree/nvim-web-devicons" },
 
 	opts = {
 		options = {
 			diagnostics = "nvim_lsp",
-			diagnostics_indicator = function(count, level)
+			-- bufferline 默认把「所有诊断的总数」配「最高 severity 的图标」显示，
+			-- 于是 jdtls 报出的 TODO 任务标记（severity=Info, code=536871362）
+			-- 也被算进错误数里：2 个真错误 + 9 个 TODO 会显示成错误 11。
+			-- 这里改成按 severity 分别计数：每一级一个图标 + 该级数量。
+			diagnostics_indicator = function(count, level, errors)
 				local icons = {
 					error = "",
 					warning = "",
@@ -37,7 +42,19 @@ return {
 					hint = "󰌶",
 				}
 
-				return string.format(" %s %d", icons[level] or "", count)
+				local order = { "error", "warning", "info", "hint" }
+				local parts = {}
+				for _, sev in ipairs(order) do
+					local n = errors and errors[sev] or 0
+					if n > 0 then
+						table.insert(parts, string.format("%s %d", icons[sev], n))
+					end
+				end
+				if #parts == 0 then
+					-- 没有分 severity 数据时退回原来的行为
+					return string.format(" %s %d", icons[level] or icons.info, count)
+				end
+				return " " .. table.concat(parts, " ")
 			end,
 			close_command = delete_buffer,
 			right_mouse_command = delete_buffer,

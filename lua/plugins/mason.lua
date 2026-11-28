@@ -161,24 +161,9 @@ return {
 			if not vim.env.PATH:find(java_bin, 1, true) then
 				vim.env.PATH = java_bin .. ":" .. vim.env.PATH
 			end
-			vim.lsp.config("jdtls", {
-				cmd = { "jdtls" },
-				root_dir = function(bufnr, on_dir)
-					local filename = vim.api.nvim_buf_get_name(bufnr)
-					local root = vim.fs.root(filename, {
-						"mvnw",
-						"gradlew",
-						"pom.xml",
-						"build.gradle",
-						"build.gradle.kts",
-						"settings.gradle",
-						".git",
-					})
-					on_dir(root or vim.fs.dirname(filename))
-				end,
-				settings = { java = { home = detected_java_home } },
-			})
-			table.insert(servers, "jdtls")
+			-- Java 的 LSP 交给 nvim-jdtls 启动（见 lua/plugins/dap.lua）。
+			-- 这里只设置 JDK 环境变量；不要再注册原生 jdtls，否则会和
+			-- nvim-jdtls 各起一个实例，共用同一个 Eclipse workspace 时互相锁死。
 		else
 			vim.schedule(function()
 				vim.notify_once("未检测到 JDK，已跳过 jdtls；请设置 JAVA_HOME", vim.log.levels.WARN)
@@ -258,10 +243,18 @@ return {
 				"stylua",
 				"black",
 				"clang-format",
-				"google-java-format",
 				"sql-formatter",
 				"prettier",
 				"shellcheck",
+				-- Java 用 jdtls 的 Eclipse formatter，不再安装 google-java-format。
+				-- jdtls 本身虽是 LSP，但由 nvim-jdtls 启动，不在 mason-lspconfig
+				-- 的列表里，因此需要在这里保证它被安装。
+				"jdtls",
+				-- 调试器：java-debug-adapter/java-test 提供 Java DAP 与 JUnit 支持，
+				-- debugpy 提供 Python DAP；C/C++ 使用系统 lldb-dap，无需额外包
+				"java-debug-adapter",
+				"java-test",
+				"debugpy",
 			},
 			auto_update = false,
 			run_on_start = true,

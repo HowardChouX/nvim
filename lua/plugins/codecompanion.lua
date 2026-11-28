@@ -5,6 +5,13 @@
 return {
 	"olimorris/codecompanion.nvim",
 	event = "VeryLazy",
+	-- 提供命令存根，避免 VeryLazy 之前按 <leader>c / ga 时报 E492。
+	cmd = {
+		"CodeCompanion",
+		"CodeCompanionChat",
+		"CodeCompanionCmd",
+		"CodeCompanionActions",
+	},
 	dependencies = {
 		"nvim-lua/plenary.nvim",
 		"nvim-treesitter/nvim-treesitter",
@@ -54,13 +61,18 @@ return {
 					chat_context = " ",
 				},
 				window = {
-					width = 0.4,
+					-- 宽度按屏幕比例计算并限制上下限，避免窄屏或分屏时过宽/过窄。
+					width = function()
+						return require("core.windows").width(0.35, 40, 64)
+					end,
 					opts = {
 						number = false,
 						relativenumber = false,
 						signcolumn = "no",
 						cursorline = true,
 						winbar = "",
+						-- 固定宽度：dapui 等插件再开分屏时不会把聊天窗口挤窄。
+						winfixwidth = true,
 					},
 				},
 			},
@@ -166,4 +178,10 @@ return {
 			language = "简体中文",
 		},
 	},
+
+	config = function(_, opts)
+		require("codecompanion").setup(opts)
+		-- 兼容上游 split 布局不支持函数/表形式尺寸的 bug
+		require("plugins.codecompanion.ui_compat").setup()
+	end,
 }

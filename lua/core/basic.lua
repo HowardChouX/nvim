@@ -71,10 +71,16 @@ vim.opt.termguicolors = true
 -- 禁用 perl provider (避免警告)
 vim.g.loaded_perl_provider = 0
 
+-- 禁用 netrw，目录浏览交给 yazi.nvim。
+-- 必须在启动阶段设置：放在插件的 init 里（VeryLazy）对 `nvim .` 太晚，
+-- 那样 netrw 会先被加载并打开目录。
+vim.g.loaded_netrw = 1
+vim.g.loaded_netrwPlugin = 1
+
 -- 当前配置没有使用远程插件 provider；Node/Python 仍可供 LSP 和工具进程使用
 vim.g.loaded_node_provider = 0
 vim.g.loaded_python3_provider = 0
 vim.g.loaded_ruby_provider = 0
 
--- 禁用鼠标支持 (所有模式)
-vim.opt.mouse = ""
+-- 启用鼠标 (所有模式)：可拖拽分割线调窗口大小、点击 bufferline/标签、滚动
+vim.opt.mouse = "a"

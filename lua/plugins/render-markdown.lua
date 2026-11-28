@@ -49,8 +49,6 @@ return {
 			language_info = true,
 			width = "full",
 			border = "hide",
-			inline = true,
-			style = "full",
 		},
 
 		-- ===== 表格渲染增强 =====

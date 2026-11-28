@@ -3,13 +3,8 @@
 return {
 	"mikavilpas/yazi.nvim",
 	event = "VeryLazy",
+	cmd = "Yazi",
 	dependencies = { "nvim-tree/nvim-web-devicons" },
-
-	-- 禁用 netrw
-	init = function()
-		vim.g.loaded_netrw = 1
-		vim.g.loaded_netrwPlugin = 1
-	end,
 
 	opts = {
 		open_for_directories = true,

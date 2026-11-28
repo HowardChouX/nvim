@@ -2,7 +2,9 @@
 return {
 	{
 		"nvim-telescope/telescope.nvim",
-		cmd = "Telescope", -- cmd Telescope` 懒加载
+		cmd = "Telescope", -- `cmd Telescope` 懒加载
+		-- 在 CodeCompanion(VeryLazy) 之前加载，确保 ui-select 扩展先接管 vim.ui.select
+		event = "VimEnter",
 		dependencies = {
 			"nvim-lua/plenary.nvim",
 			"nvim-telescope/telescope-ui-select.nvim",
