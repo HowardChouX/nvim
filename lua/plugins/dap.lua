@@ -255,6 +255,34 @@ return {
 				},
 			})
 
+			-- nvim-dap-ui 会把自带的 Console buffer 复用为 integratedTerminal 的终端。
+			-- 复用时有两个坑：
+			--   1. Neovim 0.12 的 jobstart(..., { term = true }) 要求 buffer 未被修改，
+			--      否则报 "requires unmodified buffer"；
+			--   2. 上一次调试的终端进程若还活着，会报
+			--      "Terminal already connected to buffer"，launch 随后超时失败。
+			-- 包装 terminal_win_cmd：结束残留的旧终端进程并清掉 modified 再交给 nvim-dap。
+			local console_win_cmd = dap.defaults.fallback.terminal_win_cmd
+			if type(console_win_cmd) == "function" then
+				dap.defaults.fallback.terminal_win_cmd = function(config)
+					local buf = console_win_cmd(config)
+					if type(buf) == "number" and vim.api.nvim_buf_is_valid(buf) then
+						local job = vim.b[buf].terminal_job_id
+						if
+							vim.bo[buf].buftype == "terminal"
+							and job
+							and job > 0
+							and vim.fn.jobwait({ job }, 0)[1] == -1
+						then
+							vim.fn.jobstop(job)
+							vim.fn.jobwait({ job }, 1000)
+						end
+						vim.bo[buf].modified = false
+					end
+					return buf
+				end
+			end
+
 			-- 打开 UI 前先切到主编辑窗口：面板从宽窗口分裂，
 			-- 否则会在 CodeCompanion / dapui 的窄面板里再分裂出窄条。
 			dap.listeners.after.event_initialized["dapui_config"] = function()
@@ -270,7 +298,33 @@ return {
 			setup_cpp(dap)
 			setup_python(dap)
 
-			vim.keymap.set("n", "<F5>", dap.continue, { desc = "调试：启动/继续 (Continue) --插件(DAP)" })
+			-- Java：F5 默认是让 jdtls 发现 main 类；测试驱动的项目（如 CS61B quiz）
+			-- 没有 main 方法，只会弹 "No configuration found for java"。
+			-- 这里按文件内容分流：测试类 → 调试最近的测试方法；有 main → 常规主类发现。
+			local function java_f5()
+				if dap.session() then
+					return dap.continue()
+				end
+				local lines = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+				if lines:find("@Test", 1, true) then
+					require("jdtls").test_nearest_method()
+				elseif lines:find("void%s+main%s*%(") then
+					dap.continue()
+				else
+					vim.notify(
+						"当前 Java 文件既没有 main 方法也没有 @Test；调试测试请在测试文件里按 <leader>dt",
+						vim.log.levels.WARN
+					)
+				end
+			end
+
+			vim.keymap.set("n", "<F5>", function()
+				if vim.bo.filetype == "java" then
+					java_f5()
+				else
+					dap.continue()
+				end
+			end, { desc = "调试：启动/继续 (Continue) --插件(DAP)" })
 			vim.keymap.set("n", "<F10>", dap.step_over, { desc = "调试：单步跳过 (Step Over) --插件(DAP)" })
 			vim.keymap.set("n", "<F11>", dap.step_into, { desc = "调试：单步进入 (Step Into) --插件(DAP)" })
 			vim.keymap.set("n", "<F12>", dap.step_out, { desc = "调试：单步返回 (Step Out) --插件(DAP)" })

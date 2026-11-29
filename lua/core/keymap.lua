@@ -26,6 +26,24 @@ vim.keymap.set({ "n", "i" }, "<F1>", function()
 	require("telescope.builtin").keymaps()
 end, { noremap = true, silent = true, desc = "显示快捷键列表 (Show Keymaps) --系统" })
 
+-- 注释快捷键：复用 Neovim 0.12 内置的 vim._comment 实现，行为与默认映射一致，
+-- 重新声明只为补上中文描述，方便在 F1 快捷键列表中查看。
+--   gcc         切换当前行注释
+--   gc{motion}  切换动作范围的注释 (如 gcj、gc2j、gcip)
+--   Visual gc   切换选区注释
+--   dgc / ygc   operator-pending 下的注释文本对象
+vim.keymap.set({ "n", "x" }, "gc", function()
+	return require("vim._comment").operator()
+end, { expr = true, desc = "切换注释 (Toggle Comment) --系统" })
+
+vim.keymap.set("n", "gcc", function()
+	return require("vim._comment").operator() .. "_"
+end, { expr = true, desc = "切换当前行注释 (Toggle Line Comment) --系统" })
+
+vim.keymap.set("o", "gc", function()
+	require("vim._comment").textobject()
+end, { desc = "注释文本对象 (Comment Textobject) --系统" })
+
 -- Insert 模式下：jj = Esc (快速退出插入模式)，但在 yazi 缓冲区中禁用
 vim.keymap.set("i", "jj", function()
 	if vim.bo.filetype ~= "yazi" then
