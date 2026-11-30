@@ -83,4 +83,4 @@ vim.g.loaded_python3_provider = 0
 vim.g.loaded_ruby_provider = 0
 
 -- 启用鼠标 (所有模式)：可拖拽分割线调窗口大小、点击 bufferline/标签、滚动
-vim.opt.mouse = "a"
+vim.opt.mouse = ""
