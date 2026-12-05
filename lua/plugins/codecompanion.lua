@@ -79,7 +79,7 @@ return {
 		},
 
 		interactions = {
-			-- ACP 适配器不支持后台交互（仅支持 HTTP），而本配置只用 claude_code，
+			-- ACP 适配器不支持后台交互（仅支持 HTTP），而本配置只用 ACP 适配器，
 			-- 因此关闭全部后台调用，避免聊天标题生成与工具评审触发警告。
 			background = {
 				chat = {
@@ -95,7 +95,7 @@ return {
 			},
 
 			chat = {
-				adapter = "claude_code",
+				adapter = "pi",
 				roles = {
 					llm = "CodeCompanion",
 				},
@@ -105,7 +105,7 @@ return {
 					yolo_mode = false,
 					cycle_acp_mode = {
 						modes = { n = "<S-Tab>" },
-						description = "[Agent] 循环切换 ACP 权限模式",
+						description = "[Agent] 循环切换 ACP 模式 (Claude: 权限 / pi: thinking)",
 						callback = function(chat)
 							local acp_mode = require("plugins.codecompanion.acp_mode")
 							local mode, err = acp_mode.cycle(chat)
@@ -120,14 +120,33 @@ return {
 						end,
 					},
 				},
+				-- CodeCompanion 没有内置 /new（新会话原本只有 :CodeCompanionChat 一条路），
+				-- pi-acp 的 /clear 也明确写着「不实现，请用客户端的 new」。
+				-- 这里补一个 /new：沿用当前 adapter 开一个全新会话（新的 ACP session）。
+				slash_commands = {
+					["new"] = {
+						description = "开启新会话 (New chat / fresh ACP session)",
+						opts = { contains_code = false },
+						callback = function(chat)
+							local Chat = require("codecompanion.interactions.chat")
+							local new_chat = Chat.new({
+								adapter = chat and chat.adapter,
+								stop_context_insertion = true,
+							})
+							if not new_chat then
+								vim.notify("新建会话失败", vim.log.levels.WARN)
+							end
+						end,
+					},
+				},
 			},
 
 			inline = {
-				adapter = "claude_code",
+				adapter = "pi",
 			},
 
 			cmd = {
-				adapter = "claude_code",
+				adapter = "pi",
 			},
 		},
 
@@ -140,7 +159,7 @@ return {
 			},
 		},
 
-		-- Claude Code 会自行加载 CLAUDE.md/AGENTS.md，避免重复注入上下文。
+		-- pi / Claude Code 都会自行加载 AGENTS.md、CLAUDE.md，避免重复注入上下文。
 		rules = {
 			opts = {
 				chat = {
@@ -163,13 +182,33 @@ return {
 				},
 				-- 注意: 这里看似冗余，实则是必需的。
 				-- show_presets = false 时 init.lua:adapter_config 会用用户表整个替换
-				-- config.adapters.acp(而不是合并)，内置 preset 条目会被全部丢弃，
-				-- 包括 claude_code 本身。所以必须在这里显式重新注册，
-				-- 否则 adapter = "claude_code" 解析失败(会 fallback 到 HTTP 报
-				-- "Adapter not found: claude_code")。
+				-- config.adapters.acp(而不是合并)，内置 preset 条目会被全部丢弃。
+				-- 所以用到的 adapter 都必须在这里显式重新注册，否则解析失败
+				-- (会 fallback 到 HTTP 报 "Adapter not found: X")。
+				-- 默认 adapter。pi 走 pi-acp（ACP → `pi --mode rpc` 的桥），
+				-- 安装: npm i -g pi-acp；认证/会话/skills 全由 pi 自己管。
+				pi = function()
+					return require("codecompanion.adapters").extend("claude_code", {
+						name = "pi",
+						formatted_name = "pi",
+						commands = { default = { "pi-acp" } },
+						-- pi 用自己家目录下的认证，不需要透传 Claude 的 token
+						env = {},
+					})
+				end,
+
+				-- 备选：Claude Code。聊天窗里按 ga 随时切回。
 				claude_code = function()
 					return require("codecompanion.adapters").extend("claude_code", {})
 				end,
+
+				-- 备选：Codex，走官方 ACP 桥 codex-acp（会自己读 ~/.codex/config.toml，
+				-- 本机经 cc-switch 本地代理出网）。
+				-- 安装: npm i -g @agentclientprotocol/codex-acp（自带 @openai/codex 二进制）。
+				-- 没装就不注册，免得 ga 列表里出现一个选了就报错的 adapter。
+				codex = vim.fn.executable("codex-acp") == 1 and function()
+					return require("codecompanion.adapters").extend("codex", {})
+				end or nil,
 			},
 		},
 

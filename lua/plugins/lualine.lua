@@ -41,7 +41,7 @@ return {
 						color = acp_mode.lualine_color,
 						separator = { left = "", right = "" },
 						padding = { left = 1, right = 1 },
-					}, -- 当前 ACP 权限模式徽标 (无会话时自动隐藏)
+					}, -- 当前 ACP 模式徽标 (Claude: 权限 / pi: thinking；无会话时自动隐藏)
 					lsp_status_short,
 					"filesize",
 					"encoding",

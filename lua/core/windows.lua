@@ -68,18 +68,60 @@ local PANEL_MAX_WIDTH = {
 	["toggleterm"] = 0.5,
 }
 
+-- 这些面板窗口的 buffer 是“固定”的：不允许 :edit / :buffer / :cnext /
+-- LSP 跳转等把别的文件塞进来。否则大纲、调试面板会被普通文件顶掉，
+-- 之后 <leader>t / <leader>c 等 toggle 就只会聚焦到一个文件窗口。
+local FIXED_BUF_PANELS = {
+	["dapui_scopes"] = true,
+	["dapui_stacks"] = true,
+	["dapui_breakpoints"] = true,
+	["dapui_watches"] = true,
+}
+
+--- 给固定内容的面板窗口打开 'winfixbuf'（Neovim 0.12+）
+function M.protect_panel_bufs()
+	for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+		if vim.api.nvim_win_is_valid(win) then
+			local buf = vim.api.nvim_win_get_buf(win)
+			if FIXED_BUF_PANELS[vim.bo[buf].filetype] and not vim.wo[win].winfixbuf then
+				vim.wo[win].winfixbuf = true
+			end
+		end
+	end
+end
+
+--- 在面板窗口里主动换 buffer（面板自己切换标签时用）。
+--- 'winfixbuf' 会拦下 nvim_win_set_buf，所以这里临时放开再上锁。
+---@param win integer
+---@param buf integer
+function M.set_panel_buf(win, buf)
+	if not (win and vim.api.nvim_win_is_valid(win)) or not (buf and vim.api.nvim_buf_is_valid(buf)) then
+		return false
+	end
+	local fixbuf = vim.wo[win].winfixbuf
+	if fixbuf then
+		vim.wo[win].winfixbuf = false
+	end
+	local ok = pcall(vim.api.nvim_win_set_buf, win, buf)
+	if fixbuf and vim.api.nvim_win_is_valid(win) then
+		vim.wo[win].winfixbuf = true
+	end
+	return ok
+end
+
 local function win_filetype(win)
 	return vim.bo[vim.api.nvim_win_get_buf(win)].filetype
 end
 
 --- 当前 tab 中面积最大的“普通编辑窗口”（非浮动、非面板、非特殊 buffer）
-function M.main_window()
+---@param exclude? integer 不参与计算的窗口（例如即将被还原的面板窗口）
+function M.main_window(exclude)
 	local best, best_area = nil, -1
 	for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
 		local cfg = vim.api.nvim_win_get_config(win)
-		if cfg.relative == "" then
+		if cfg.relative == "" and win ~= exclude then
 			local buf = vim.api.nvim_win_get_buf(win)
-			if vim.bo[buf].buftype == "" and not PANEL_MIN[vim.bo[buf].filetype] then
+			if vim.bo[buf].buftype == "" and not PANEL_MIN[vim.bo[buf].filetype] and not vim.wo[win].winfixbuf then
 				local area = vim.api.nvim_win_get_width(win) * vim.api.nvim_win_get_height(win)
 				if area > best_area then
 					best, best_area = win, area
@@ -88,6 +130,81 @@ function M.main_window()
 		end
 	end
 	return best or vim.api.nvim_get_current_win()
+end
+
+-- 这些面板的 buffer 不能被普通文件顶掉，但它们自己会 nvim_win_set_buf 到自己的窗口
+-- （CodeCompanion 聊天窗重开、aerial 刷新等），所以不能像 dapui 那样直接上
+-- 'winfixbuf'（会拦掉插件自己的调用）。改为“事后纠正”：
+-- 一旦发现面板窗口里变成了普通文件，就把面板 buffer 放回去，把文件改放到主编辑窗口。
+-- 这能同时覆盖 <leader>1 / yazi(<leader>e) / Telescope / :edit / :buffer / 快捷键跳转等
+-- 所有“在哪个窗口就换哪个窗口 buffer”的路径。
+local RESTORE_PANELS = {
+	["codecompanion"] = true,
+	["aerial"] = true,
+	["dapui_scopes"] = true,
+	["dapui_stacks"] = true,
+	["dapui_breakpoints"] = true,
+	["dapui_watches"] = true,
+	["dapui_console"] = true,
+	["dap-repl"] = true,
+}
+
+--- 面板窗口被普通文件顶掉时还原面板 buffer，并把文件放进主编辑窗口。
+--- 调用方必须延后一拍（vim.schedule）再调用：插件通常先 nvim_win_set_buf 再设置
+--- filetype，当场判断会把“还没设好 filetype 的面板 buffer”误认成普通文件。
+---@param panel_win integer 可能被顶掉的面板窗口
+---@param buf integer 刚被显示到该窗口的 buffer
+function M.restore_panel_buf(panel_win, buf)
+	if not (panel_win and vim.api.nvim_win_is_valid(panel_win)) then
+		return
+	end
+	if vim.api.nvim_win_get_buf(panel_win) ~= buf then
+		return
+	end
+	-- 只拦普通文件：terminal / help / quickfix / 面板 buffer 都不参与，避免干扰插件
+	local ft = vim.bo[buf].filetype
+	if vim.bo[buf].buftype ~= "" or PANEL_MIN[ft] or RESTORE_PANELS[ft] then
+		return
+	end
+	if vim.api.nvim_win_get_config(panel_win).relative ~= "" then
+		return
+	end
+
+	local ok, panel_buf = pcall(vim.api.nvim_win_get_var, panel_win, "panel_buf")
+	if not (ok and panel_buf) or panel_buf == buf then
+		return
+	end
+	if not vim.api.nvim_buf_is_valid(panel_buf) or not RESTORE_PANELS[vim.bo[panel_buf].filetype] then
+		pcall(vim.api.nvim_win_del_var, panel_win, "panel_buf")
+		return
+	end
+
+	-- 优先用已经显示该文件的普通窗口；否则用除面板窗口外最大的编辑窗口。
+	-- 不能直接用 main_window()：此刻面板窗口里就是那个文件，它往往还是最大的窗口。
+	-- 飘浮窗口（telescope/yazi 预览等）不参与，否则焦点会落到浮窗上。
+	local target = nil
+	for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+		if
+			win ~= panel_win
+			and vim.api.nvim_win_get_config(win).relative == ""
+			and not vim.wo[win].winfixbuf
+			then
+			target = win
+			break
+		end
+	end
+	target = target or M.main_window(panel_win)
+	if target == panel_win or not (target and vim.api.nvim_win_is_valid(target)) then
+		-- 没有可用的主编辑窗口（例如面板是当前 tab 唯一的普通窗口），保持原行为
+		return
+	end
+
+	-- 先把文件放进目标窗口；失败就什么都不做，宁可退回旧行为也不丢掉文件
+	if not pcall(vim.api.nvim_win_set_buf, target, buf) then
+		return
+	end
+	pcall(vim.api.nvim_win_set_buf, panel_win, panel_buf)
+	pcall(vim.api.nvim_set_current_win, target)
 end
 
 local enforcing = false
@@ -184,12 +301,46 @@ vim.api.nvim_create_autocmd({
 	"WinClosed",
 	"WinEnter",
 	"BufWinEnter",
+	"FileType",
 	"TabEnter",
 }, {
 	group = group,
 	desc = "防止 DAP/聊天/终端等面板被挤成窄条或被拉得过高",
 	callback = function()
 		vim.schedule(M.enforce_panel_size)
+		vim.schedule(M.protect_panel_bufs)
+	end,
+})
+
+-- 记住“哪个窗口装着面板 buffer”，并在普通文件被塞进这些窗口时把它救出来。
+-- 记录挂在 FileType/BufWinEnter 上：插件（CodeCompanion/aerial）往往先
+-- nvim_win_set_buf 再设置 filetype，BufWinEnter 时 filetype 还是空的，
+-- 所以真正的拦截动作再延后一拍执行。
+local guard_group = vim.api.nvim_create_augroup("UserPanelBufGuard", { clear = true })
+vim.api.nvim_create_autocmd({ "BufWinEnter", "FileType" }, {
+	group = guard_group,
+	desc = "面板窗口（聊天/大纲/调试）的 buffer 不被普通文件顶掉",
+	callback = function(ev)
+		if RESTORE_PANELS[vim.bo[ev.buf].filetype] then
+			for _, win in ipairs(vim.fn.win_findbuf(ev.buf)) do
+				if vim.api.nvim_win_get_config(win).relative == "" then
+					vim.w[win].panel_buf = ev.buf
+				end
+			end
+			return
+		end
+		if ev.event ~= "BufWinEnter" then
+			return
+		end
+		local win = vim.api.nvim_get_current_win()
+		if vim.api.nvim_win_get_buf(win) ~= ev.buf then
+			return
+		end
+		-- 延后一拍：等插件把 filetype 设完再判断（否则新建的面板 buffer
+		-- 此刻 filetype 还是空的，会被当成普通文件而误拦）。
+		vim.schedule(function()
+			M.restore_panel_buf(win, ev.buf)
+		end)
 	end,
 })
 

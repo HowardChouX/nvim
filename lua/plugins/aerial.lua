@@ -22,6 +22,8 @@ return {
 			},
 		},
 		close_automatic_events = { "unsupported" },
+		-- 选中符号跳转后自动关闭大纲侧边栏
+		close_on_select = true,
 
 		-- 简化的快捷键映射
 		keymaps = {

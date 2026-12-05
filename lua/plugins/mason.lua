@@ -7,8 +7,8 @@ local function java_home()
 	end
 
 	for _, candidate in ipairs({
-		"/opt/homebrew/opt/openjdk/libexec/openjdk.jdk/Contents/Home",
-		"/usr/local/opt/openjdk/libexec/openjdk.jdk/Contents/Home",
+		"/opt/homebrew/opt/openjdk@25/libexec/openjdk.jdk/Contents/Home",
+		"/usr/local/opt/openjdk@25/libexec/openjdk.jdk/Contents/Home",
 	}) do
 		if vim.fn.executable(vim.fs.joinpath(candidate, "bin", "java")) == 1 then
 			return candidate

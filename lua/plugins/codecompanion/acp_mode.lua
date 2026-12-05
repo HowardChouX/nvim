@@ -1,9 +1,12 @@
 -- ACP 权限模式工具 https://agentclientprotocol.com/protocol/session-config-options
 -- =========================== 模块说明 ===========================
 -- CodeCompanion 的 ACP 会话会通过 session_config_option 暴露一个 category == "mode"
--- 的 select 配置项。以 Claude Code (claude-agent-acp) 为例，其值为:
---   default(Manual) / acceptEdits(Accept edits) / plan(Plan) / auto(Auto)
---   / bypassPermissions(Bypass permissions，是否出现取决于 agent 的 ALLOW_BYPASS)
+-- 的 select 配置项。各 agent 的映射不同：
+--   pi (pi-acp)         → category "thought_level"：off / high / max
+--   codex (codex-acp)   → category "mode"：read-only / workspace-write / agent / agent-full-access
+--                         （另有 reasoning_effort 的 thought_level）
+--   Claude Code         → category "mode"：default(Manual) / acceptEdits(Accept edits)
+--                         / plan(Plan) / auto(Auto) / bypassPermissions(Bypass，视 ALLOW_BYPASS)
 --
 -- 本模块集中处理该选项的读取与切换，供两处复用:
 --   1. lua/plugins/codecompanion.lua 的 <S-Tab> 循环切换键位
@@ -26,10 +29,25 @@ M.display = {
 	plan = { label = "PLAN", icon = "", fg = "#7dcfff", bg = "#1f2b3d" },
 	auto = { label = "AUTO", icon = "", fg = "#9ece6a", bg = "#20303b" },
 	bypassPermissions = { label = "BYPASS", icon = "", fg = "#f7768e", bg = "#3b2230" },
+
+	-- pi：thinking 档位（pi-acp 把 thinking level 暴露成 ACP mode）
+	off = { label = "OFF", icon = "󰒃", fg = "#565f89", bg = "#1b1e28" },
+	minimal = { label = "MIN", icon = "󰒃", fg = "#7dcfff", bg = "#1f2b3d" },
+	low = { label = "LOW", icon = "󰒃", fg = "#7dcfff", bg = "#1f2b3d" },
+	medium = { label = "MED", icon = "󰒃", fg = "#7aa2f7", bg = "#1f2335" },
+	high = { label = "HIGH", icon = "󰒃", fg = "#e0af68", bg = "#29243a" },
+	xhigh = { label = "XHIGH", icon = "󰒃", fg = "#ff9e64", bg = "#3b2f22" },
+	max = { label = "MAX", icon = "󰒃", fg = "#f7768e", bg = "#3b2230" },
+
+	-- Codex（codex-acp）：沙箱/审批模式
+	["read-only"] = { label = "RO", icon = "", fg = "#7aa2f7", bg = "#1f2335" },
+	["workspace-write"] = { label = "WS", icon = "", fg = "#e0af68", bg = "#29243a" },
+	agent = { label = "AGENT", icon = "", fg = "#9ece6a", bg = "#20303b" },
+	["agent-full-access"] = { label = "FULL", icon = "", fg = "#f7768e", bg = "#3b2230" },
 }
 
 ---循环切换时跳过的模式
----保留为空，让 Shift+Tab 可以切换到 bypassPermissions。
+---保留为空，让 Shift+Tab 可以循环全部模式（Claude 的 bypassPermissions、pi 的全部 thinking 档位）。
 ---@type table<string, boolean>
 M.skip_in_cycle = {}
 
@@ -88,35 +106,46 @@ function M.get(chat)
 	end
 
 	local acp = require("codecompanion.acp")
-	for _, opt in ipairs(c.acp_connection:get_config_options()) do
-		if opt.category == "mode" and opt.type == "select" then
-			-- 会话刚建立时 agent 可能还没给出当前值。此时若继续会渲染出 "ACP nil"，
-			-- 所以明确报错而不是返回一个 value 为空的 table
-			if opt.currentValue == nil then
-				return nil, "ACP mode 尚未初始化"
+	local options = c.acp_connection:get_config_options() or {}
+
+	-- Claude Code 用 category == "mode" 暴露权限模式；
+	-- pi-acp 用 category == "thought_level" 暴露 thinking 档位（off/high/max）。
+	-- 优先 mode，找不到再退回 thought_level。
+	local function pick(category)
+		for _, opt in ipairs(options) do
+			if opt.category == category and opt.type == "select" then
+				return opt
 			end
-
-			local values = acp.flatten_config_options(opt.options or {})
-
-			-- 反查展示名；查不到就退回 value id
-			local name = opt.currentValue
-			for _, v in ipairs(values) do
-				if v.value == opt.currentValue then
-					name = v.name or v.value
-					break
-				end
-			end
-
-			return {
-				id = opt.id,
-				value = opt.currentValue,
-				name = name,
-				options = values,
-			}
 		end
 	end
+	local opt = pick("mode") or pick("thought_level")
+	if opt then
+		-- 会话刚建立时 agent 可能还没给出当前值。此时若继续会渲染出 "ACP nil"，
+		-- 所以明确报错而不是返回一个 value 为空的 table
+		if opt.currentValue == nil then
+			return nil, "ACP mode 尚未初始化"
+		end
 
-	return nil, "该 adapter 未暴露 mode 选项"
+		local values = acp.flatten_config_options(opt.options or {})
+
+		-- 反查展示名；查不到就退回 value id
+		local name = opt.currentValue
+		for _, v in ipairs(values) do
+			if v.value == opt.currentValue then
+				name = v.name or v.value
+				break
+			end
+		end
+
+		return {
+			id = opt.id,
+			value = opt.currentValue,
+			name = name,
+			options = values,
+		}
+	end
+
+	return nil, "该 adapter 未暴露 mode / thought_level 选项"
 end
 
 ---循环切换到下一个模式 (末尾回到开头)

@@ -55,6 +55,14 @@ specification.
   `PANEL_MAX_HEIGHT`, and `PANEL_MAX_WIDTH` automatically clamp panel splits
   (dapui, CodeCompanion, Aerial, ToggleTerm). Use `core.windows` helpers
   (`width`, `height`, `side_width`) instead of hard-coded sizes.
+- Panel buffers are protected from being replaced by regular files. dapui's
+  windows get `'winfixbuf'`; CodeCompanion and Aerial cannot (they call
+  `nvim_win_set_buf` on their own windows), so `core.windows` instead records
+  each panel window's buffer and, when a file lands there, restores the panel
+  buffer and reopens the file in the main editing window (`restore_panel_buf`).
+  Mappings and commands that switch buffers must run in the main window
+  (`core.windows.main_window()` / `run_from_main_window`), otherwise they swap
+  out the chat/outline window instead of the editor.
 - blink.cmp's native fuzzy library is managed by `lua/plugins/blink/native.lua`.
   On macOS 27 locally compiled dylibs are rejected by dyld, so the build hook
   downloads and validates the upstream release artifact; do not run local
@@ -111,19 +119,39 @@ executable path as a language runtime home; for Java, use a real JDK root.
 
 ## CodeCompanion
 
-CodeCompanion is intentionally Claude-only:
+CodeCompanion runs ACP agents only:
 
-- chat, inline, and command interactions use `claude_code`;
+- chat, inline, and command interactions default to `pi` (via the `pi-acp`
+  bridge, which speaks ACP to `pi --mode rpc`);
+- `claude_code` and `codex` are registered as alternatives; switch per chat
+  with `ga` (change adapter and model) or start with
+  `:CodeCompanionChat adapter=codex`;
+- `codex` is only registered when `codex-acp` is on `PATH` (installed via
+  `npm i -g @agentclientprotocol/codex-acp`); it reads `~/.codex/config.toml`,
+  which points at the local cc-switch proxy;
+- `show_presets = false` drops every built-in ACP preset, so each adapter used
+  here must be re-registered under `adapters.acp`;
 - background interactions are disabled: ACP adapters are not supported there;
-- HTTP adapters and other ACP presets are hidden;
-- Claude Code owns filesystem, shell, web, rules, skills, and permission logic;
+- the agent owns filesystem, shell, web, rules, skills, and permission logic;
 - CodeCompanion does not auto-inject rule files or external MCP servers;
-- `Shift-Tab` in a chat buffer cycles Claude ACP permission modes;
+- `Shift-Tab` in a chat buffer cycles the agent's ACP modes: pi exposes
+  thinking levels (`off`/`high`/`max`), Codex exposes sandbox modes
+  (`read-only`/`workspace-write`/`agent`/`agent-full-access`), Claude Code
+  exposes permission modes;
+- pi's `quietStartup` setting (`~/.pi/agent/settings.json`) must stay `true`:
+  otherwise `pi-acp` emits its startup banner (pi version, skills, tools) as the
+  first `agent_message_chunk`, which CodeCompanion renders as the assistant's
+  first message;
+- new conversations: `:CodeCompanionChat`, or `/new` inside a chat buffer (which
+  reuses the current chat's adapter and starts a fresh ACP session);
+  `<leader>c` only toggles the last chat, and `gx` clears messages without
+  resetting the agent-side session;
 - `Ctrl-V` in a chat buffer pastes an image through `img-clip.nvim`;
 - pasted images are stored under Neovim's data directory, outside this repo.
 
-Authentication is handled by Claude Code itself. No Anthropic, DeepSeek, or
-Tavily API key is read by this repository.
+Authentication is handled by the agent itself (`~/.pi` for pi, `~/.codex` for
+Codex, Claude Code for `claude_code`). No Anthropic, DeepSeek, or Tavily API
+key is read by this repository.
 
 ## Debugging (DAP)
 
@@ -142,8 +170,14 @@ while a session is paused. Adapters:
 Keymaps:
 
 - `F5` continue, `F10` step over, `F11` step into, `F12` step out.
-- `<leader>db` toggle breakpoint, `<leader>du` toggle DAP UI, `<leader>dr` REPL,
-  `<leader>dx` terminate.
+- `<leader>db` toggle breakpoint, `<leader>dB` conditional breakpoint,
+  `<leader>du` toggle DAP UI, `<leader>dr` REPL, `<leader>dx` terminate.
+- Java exception breakpoints: `<leader>de` picks caught/uncaught filters,
+  `<leader>dE` sets exception types plus classes to skip. java-debug only
+  exposes `caught`/`uncaught` filters over DAP; type filtering is pushed into
+  its `DebugSettings` via jdtls' `vscode.java.updateDebugSettings` command.
+  The selection is kept in `dap.defaults.java.exception_breakpoints`, so new
+  sessions apply it before `configurationDone`.
 - Java test buffers: `<leader>dt` debugs the nearest test method,
   `<leader>dT` the whole test class, `<leader>dp` picks a test.
 - Java main classes are discovered automatically by `<F5>`.

@@ -98,6 +98,15 @@ vim.keymap.set("n", "<leader>ld", "<Cmd>Lspsaga show_line_diagnostics<CR>", {
 vim.keymap.set("n", "<F2>", function()
 	vim.lsp.buf.rename()
 end, { desc = "全局重命名变量 (Rename) --LSP" })
+-- 覆盖内置的 grr（默认把结果塞进 quickfix），改用 Telescope 查引用，带实时预览。
+-- 没有 LSP 附加时先提示，避免 Telescope 直接报错。
+vim.keymap.set("n", "grr", function()
+	if #vim.lsp.get_clients({ bufnr = 0 }) == 0 then
+		vim.notify("当前 buffer 没有 LSP 客户端", vim.log.levels.WARN)
+		return
+	end
+	require("telescope.builtin").lsp_references()
+end, { desc = "查找引用 (References) --插件(Telescope)" })
 -- 只在 error / warning 之间跳转：jdtls 会把 // TODO 注释报成 severity=Info 的
 -- 任务标记（code 536871362），默认的跳转会把它们一起跳到，很吵。
 local DIAG_JUMP_SEVERITY = {
@@ -119,10 +128,29 @@ vim.keymap.set("n", "<leader>ft", function()
 end, { desc = "格式化代码 (Format Code) --插件(Conform)" })
 
 -- Bufferline 插件快捷键
-vim.keymap.set("n", "<leader>bh", "<Cmd>BufferLineCyclePrev<CR>", {
+-- Bufferline 的跳转/切换命令本质是在“当前窗口”里换 buffer。从侧栏面板
+-- （CodeCompanion 聊天窗、aerial、dapui 等）里触发时，被换掉的是面板的 buffer，
+-- 面板会直接变成普通文件窗口（且插件仍以为面板还开着）。
+-- 因此所有换 buffer 的映射都先切回主编辑窗口再执行。
+local function run_in_main_window(cmd)
+	local main = require("core.windows").main_window()
+	if main ~= vim.api.nvim_get_current_win() then
+		pcall(vim.api.nvim_set_current_win, main)
+	end
+	local ok, err = pcall(vim.cmd, cmd)
+	if not ok then
+		vim.notify(tostring(err), vim.log.levels.WARN)
+	end
+end
+
+vim.keymap.set("n", "<leader>bh", function()
+	run_in_main_window("BufferLineCyclePrev")
+end, {
 	desc = "上一个缓冲区 (Previous Buffer) --插件(Bufferline)",
 })
-vim.keymap.set("n", "<leader>bl", "<Cmd>BufferLineCycleNext<CR>", {
+vim.keymap.set("n", "<leader>bl", function()
+	run_in_main_window("BufferLineCycleNext")
+end, {
 	desc = "下一个缓冲区 (Next Buffer) --插件(Bufferline)",
 })
 vim.keymap.set("n", "<leader>bp", "<Cmd>BufferLinePickClose<CR>", {
@@ -132,6 +160,10 @@ vim.keymap.set("n", "<leader>bc", "<Cmd>BufferLineCloseOthers<CR>", {
 	desc = "关闭其他缓冲区 (Close Other Buffers) --插件(Bufferline)",
 })
 vim.keymap.set("n", "<leader>bd", function()
+	local main = require("core.windows").main_window()
+	if main ~= vim.api.nvim_get_current_win() then
+		pcall(vim.api.nvim_set_current_win, main)
+	end
 	local bufnr = vim.api.nvim_get_current_buf()
 	if vim.bo[bufnr].modified then
 		return vim.notify("缓冲区存在未保存的修改", vim.log.levels.WARN)
@@ -147,7 +179,9 @@ end, {
 
 -- 按标签位置跳转：<leader>1 = 第一个文件标签，<leader>9 = 第九个
 for i = 1, 9 do
-	vim.keymap.set("n", "<leader>" .. i, "<Cmd>BufferLineGoToBuffer " .. i .. "<CR>", {
+	vim.keymap.set("n", "<leader>" .. i, function()
+		run_in_main_window("BufferLineGoToBuffer " .. i)
+	end, {
 		desc = ("跳转到第 %d 个文件标签 (Go to Tab %d) --插件(Bufferline)"):format(i, i),
 	})
 end
@@ -158,12 +192,27 @@ vim.keymap.set("n", "<leader>e", "<cmd>Yazi<CR>", {
 })
 
 -- Aerial 插件快捷键
+-- aerial 把“大纲窗口”记在源窗口的 w:aerial_win 里。如果那个窗口后来被普通文件
+-- 顶掉（:edit / 跳转等），aerial 仍然认为大纲已打开，toggle 就只会聚焦到一个文件窗口。
+-- 这里先清掉失效的记录，再正常 toggle。
+local function forget_stale_aerial_windows()
+	for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+		local ok, target = pcall(vim.api.nvim_win_get_var, win, "aerial_win")
+		if ok and target and vim.api.nvim_win_is_valid(target) then
+			if vim.bo[vim.api.nvim_win_get_buf(target)].filetype ~= "aerial" then
+				pcall(vim.api.nvim_win_del_var, win, "aerial_win")
+			end
+		end
+	end
+end
+
 vim.keymap.set("n", "<leader>t", function()
 	local ok, aerial = pcall(require, "aerial")
 	if not ok then
 		vim.notify("aerial.nvim 插件未加载", vim.log.levels.WARN)
 		return
 	end
+	forget_stale_aerial_windows()
 	-- 从主编辑窗口打开，避免从窄面板里分裂出更窄的大纲窗口
 	require("core.windows").run_from_main_window(function()
 		aerial.toggle({ focus = true })
