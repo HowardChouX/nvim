@@ -1586,6 +1586,16 @@ return {
 			vim.keymap.set("n", "<leader>dp", java_only(function()
 				require("jdtls").pick_test()
 			end), { desc = "调试：选择测试 (Pick Test) --插件(JDTLS)" })
+			-- 测试失败的诊断只落在测试方法那一行，真正的出错位置在诊断消息的栈帧里，
+			-- 由 plugins/dap/junit_jump.lua 解析后跳转。
+			local junit_jump = require("plugins.dap.junit_jump")
+			junit_jump.setup()
+			vim.keymap.set("n", "<leader>dj", java_only(junit_jump.jump), {
+				desc = "调试：跳到测试失败的源码位置 (Jump to Test Failure) --插件(JDTLS)",
+			})
+			vim.keymap.set("n", "<leader>dJ", java_only(junit_jump.pick), {
+				desc = "调试：从失败栈帧里选择位置 (Pick Failure Frame) --插件(JDTLS)",
+			})
 
 			local capabilities = vim.lsp.protocol.make_client_capabilities()
 			local blink_ok, blink = pcall(require, "blink.cmp")
@@ -1664,6 +1674,14 @@ return {
 				pattern = "java",
 				callback = function(ev)
 					attach(ev.buf)
+				end,
+			})
+			-- 新建 / 重命名 Java 文件后，栈帧跳转用的“文件名 -> 路径”索引要重建
+			vim.api.nvim_create_autocmd("BufWritePost", {
+				group = group,
+				pattern = "*.java",
+				callback = function()
+					junit_jump.clear_cache()
 				end,
 			})
 

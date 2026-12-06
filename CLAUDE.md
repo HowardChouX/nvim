@@ -180,6 +180,31 @@ Keymaps:
   sessions apply it before `configurationDone`.
 - Java test buffers: `<leader>dt` debugs the nearest test method,
   `<leader>dT` the whole test class, `<leader>dp` picks a test.
+- Jumping to a test failure: after a run, junit failures are diagnostics
+  (`source = "junit"`) that nvim-jdtls puts **on the failing test method
+  line**, and the real error location only exists as stack frames inside the
+  diagnostic message (`at adventure.PalindromeStage.digitsToIntList(...:81)`).
+  `<leader>dj` parses those frames, maps them to files under the project root
+  (JDK frames resolve to nothing and drop out), and opens the innermost
+  user-code frame in the main editing window (`lua/plugins/dap/junit_jump.lua`);
+  `<leader>dJ` offers every resolvable frame in `vim.ui.select` when an outer
+  caller is wanted. The file index is cached per project root and rebuilt on
+  `BufWritePost *.java` or on a resolution miss.
+- Failure locations also show **why** they failed, with no extra keystroke:
+  when nvim-jdtls publishes junit results, `junit_jump` marks the innermost
+  resolvable frame of **every** failure (one mark per failure) by setting an
+  extra ERROR diagnostic in its own namespace `junit_jump` (`source =
+  "junit"`, so `diagnostics.lua`'s virtual-lines/sign/underline rendering
+  applies in the source file too). The message is the exception header /
+  assertion text before the first stack frame, capped at 6 lines. Jumping with
+  `<leader>dj`/`<leader>dJ` adds or refreshes a mark for that frame (so an
+  outer caller can be marked as well); a line that already carries a junit
+  diagnostic is skipped to avoid stacking duplicates. `setup({ auto = false })`
+  keeps only the jump-driven marking. Marks are dropped and re-created
+  whenever new junit results land (re-run), and dropped on `reset` / when all
+  tests pass; `require("plugins.dap.junit_jump").clear()` drops them by hand.
+  Marks are stored for unloaded buffers too, so they are already there when you
+  first open the file.
 - Java main classes are discovered automatically by `<F5>`.
 - Python configs: Launch file / Launch file with arguments / Attach to remote.
 - C/C++ configs: Compile and debug current file / Launch executable / Attach to
