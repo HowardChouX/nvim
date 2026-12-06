@@ -247,6 +247,7 @@ return {
 			local collapsed_panels = {}
 			-- 折叠 = 关掉内容窗口（Neovim 窗口最小 1 行，缩不到 0 行，关掉才只剩标题行）。
 			local auto_hidden = {} -- 因为“内容为空”被自动折起来的栏（不持久化）
+			local panel_view = {} -- 折叠前内容窗口的 winsaveview，展开时恢复光标/滚动位置
 			local content_closing = {} -- 正在被我们主动关掉的内容窗口
 			-- 每个面板的标题行：独立 buffer + 1 行窗口（光标能停在上面按 <Enter>）。
 			local title_ns = vim.api.nvim_create_namespace("dapui_left_titles")
@@ -659,6 +660,12 @@ return {
 				end
 				dap_wins[p.key] = win
 				dap_bufs[p.key] = buf
+				local view = panel_view[p.key]
+				if view then
+					vim.api.nvim_win_call(win, function()
+						pcall(vim.fn.winrestview, view)
+					end)
+				end
 				return win
 			end
 
@@ -683,6 +690,8 @@ return {
 				for _, p in ipairs(dap_left_panels) do
 					local win = dap_wins[p.key]
 					if win and panel_hidden(p.key) then
+						-- 窗口关掉会丢光标位置，记下来展开时还原
+						panel_view[p.key] = vim.api.nvim_win_call(win, vim.fn.winsaveview)
 						close_content_window(win)
 					end
 				end

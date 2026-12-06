@@ -215,6 +215,14 @@ Keymaps:
   or the last one when every panel hits its max-height cap — gets the window
   variable `panel_full`, which makes `core.windows.enforce_panel_size()` skip
   its max-height clamp.
+- Closing a panel's window does not stop or lose its content: dapui renders
+  into the element *buffer* (scratch, `bufhidden=hide`), so the buffer keeps
+  updating while folded (verified: stack frames and scope values change
+  underneath a folded panel) and the recreated window shows the current state.
+  dapui's own per-node fold state (e.g. a collapsed `Locals` scope) survives
+  too. What a closed window does lose is window-local state, so the cursor and
+  scroll position are saved with `winsaveview()` on fold and restored with
+  `winrestview()` on unfold.
 - `dapui.windows.layouts[*].set_win_size` / `set_area_size` are wrapped to skip
   invalid windows: dapui's `layout:resize()` does not check whether its element
   windows still exist, so any `dapui.open()` after folding would otherwise
