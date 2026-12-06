@@ -1316,6 +1316,11 @@ return {
 
 			vim.fn.sign_define("DapBreakpoint", { text = "●", texthl = "DiagnosticError" })
 			vim.fn.sign_define("DapBreakpointCondition", { text = "◆", texthl = "DiagnosticWarn" })
+			-- 适配器说“这个断点放不上去”时，nvim-dap 会把符号切成 DapBreakpointRejected；
+			-- 不定义它的话会渲染成没有文字的空符号，看起来和正常断点一模一样。
+			vim.fn.sign_define("DapBreakpointRejected", { text = "○", texthl = "DiagnosticWarn" })
+			-- 日志断点（dap.set_log_point）用的符号
+			vim.fn.sign_define("DapLogPoint", { text = "◇", texthl = "DiagnosticInfo" })
 			vim.fn.sign_define("DapStopped", { text = "▶", texthl = "DiagnosticInfo" })
 
 			setup_cpp(dap)
