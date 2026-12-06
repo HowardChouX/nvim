@@ -206,6 +206,31 @@ Keymaps:
   Marks are stored for unloaded buffers too, so they are already there when you
   first open the file.
 - Java main classes are discovered automatically by `<F5>`.
+- Integrated-terminal reuse: dapui hands its Console buffer to nvim-dap as the
+  `terminal_win_cmd`, and nvim-dap keeps a terminal pool (`terminals` in
+  `session.lua`) that it reuses from *without* going through
+  `terminal_win_cmd`. A java-debug JVM that outlives its session (jdwp
+  `suspend=y` waiting for a debugger that is gone) therefore makes the next
+  `runInTerminal` fail with `Vim:Terminal already connected to buffer`. Config
+  side fix: every DAP terminal buffer (`vim.b[buf]['dap-type']`) is reaped
+  before `dap.run()` and after `event_terminated` / `event_exited` /
+  `disconnect` — live job gets `jobstop` (SIGTERM), then `uv.kill(pid,
+  'sigkill')` if it survives 1s, and `modified` is cleared for the next
+  `jobstart(..., { term = true })`. The currently active session's `term_buf`
+  is never touched.
+- Re-running a Java test while its previous session is still active: nvim-dap
+  would `restart` in place, but the new session then competes with the old one
+  for java-debug's debug server — the new session often stays at `initialized =
+  false` / throws `Debug adapter didn't respond` (nvim-dap's 4s `initialize`
+  timeout), and the aborted run prints `Tests finished. ... 0 succeeded` (that
+  count is the *aborted* session's junit report, not a passing run). `dap.run`
+  is therefore wrapped: for `type == "java"` sessions with the same name it
+  calls `dap.terminate()` and waits (up to 10s) until `dap.session()` is nil
+  before spawning the new session. The java adapter's `initialize_timeout_sec`
+  is raised to 20s as well (java-debug answers late while jdtls starts a fresh
+  debug server), which only affects the advisory warning.
+- If a Java test run seems stuck, press `<leader>dx` (terminate), wait for the
+  session to close, then run again — that is what the wrapper above automates.
 - Python configs: Launch file / Launch file with arguments / Attach to remote.
 - C/C++ configs: Compile and debug current file / Launch executable / Attach to
   process. "Compile and debug" builds with `-g -O0` into `./build/`.

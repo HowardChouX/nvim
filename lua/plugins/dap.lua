@@ -1255,23 +1255,116 @@ return {
 			--      否则报 "requires unmodified buffer"；
 			--   2. 上一次调试的终端进程若还活着，会报
 			--      "Terminal already connected to buffer"，launch 随后超时失败。
-			-- 包装 terminal_win_cmd：结束残留的旧终端进程并清掉 modified 再交给 nvim-dap。
+			-- 只包 terminal_win_cmd 不够：nvim-dap 内部还有一个 terminal 池
+			-- （session.lua 的 terminals），终端进程退出时 on_exit 把 buffer 放回池里，
+			-- 下次 runInTerminal 直接从池里取回来就 jobstart，根本不经过
+			-- terminal_win_cmd。而 java-debug 的 JVM 有时并不随会话结束而退出
+			-- （jdwp suspend=y 一直在等调试器），于是池里躺着“还连着 pty”的 buffer。
+			-- 因此改成每次启动前 / 会话结束后主动收尸：
+			-- 活着的终端进程先 SIGTERM，1s 不退再 SIGKILL；顺手清掉 modified。
+			--- 收掉一个终端 buffer 里残留的进程
+			---@param buf integer
+			local function reap_terminal_job(buf)
+				if not vim.api.nvim_buf_is_valid(buf) or vim.bo[buf].buftype ~= "terminal" then
+					return
+				end
+				local job = vim.b[buf].terminal_job_id
+				if job and job > 0 and vim.fn.jobwait({ job }, 0)[1] == -1 then
+					pcall(vim.fn.jobstop, job)
+					if vim.fn.jobwait({ job }, 1000)[1] == -1 then
+						local pid = vim.fn.jobpid(job)
+						if pid and pid > 0 then
+							pcall(vim.uv.kill, pid, "sigkill")
+						end
+						pcall(vim.fn.jobwait, { job }, 1000)
+					end
+				end
+				-- jobstart(..., { term = true }) 要求 buffer 未被修改
+				vim.bo[buf].modified = false
+			end
+
+			--- 收掉所有 nvim-dap 终端 buffer（nvim-dap 会给它们标记 dap-type）里残留的进程
+			---@param keep? integer 仍在跑的会话的终端 buffer，不要动它
+			local function reap_dap_terminals(keep)
+				for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+					if buf ~= keep and vim.api.nvim_buf_is_valid(buf) and vim.b[buf]["dap-type"] ~= nil then
+						reap_terminal_job(buf)
+					end
+				end
+			end
+
+			-- java-debug 要等 jdtls 起一个新的调试服务器才开始应答。nvim-dap 默认只等 4s
+			-- （`initialize` 超时），超过就报
+			--   Debug adapter didn't respond. Either the adapter is slow ...
+			-- 这条只是警告（jdtls 刚导完项目、或上一轮正在拆时特别容易触发），但看着
+			-- 像报错。adapter 由 nvim-jdtls 在 jdtls on_attach 里注册，注册得比这里晚，
+			-- 所以每次启动前懒检查一次，把超时放到 20s。
+			local java_adapter_patched = false
+			local function patch_java_adapter_timeout()
+				local adapter = dap.adapters.java
+				if java_adapter_patched or type(adapter) ~= "function" then
+					return
+				end
+				java_adapter_patched = true
+				dap.adapters.java = function(callback, config)
+					adapter(function(resolved)
+						if type(resolved) == "table" then
+							resolved.options =
+								vim.tbl_extend("force", { initialize_timeout_sec = 20 }, resolved.options or {})
+						end
+						callback(resolved)
+					end, config)
+				end
+			end
+
+			-- 启动一个新的调试会话前先清场：池里 / 上一轮残留的终端不能带着活进程
+			-- 被复用，否则 runInTerminal 直接报 "Terminal already connected to buffer"。
+			-- 另外：nvim-dap 在“同名会话还在跑”时走的是 restart（在旧会话上直接重开），
+			-- 新会话会和还没拆完的旧会话抢 java-debug 的调试服务器，常见结果是新会话
+			-- 卡在 initialize / 报 adapter didn't respond，junit 结果也变成
+			-- "0 succeeded"（被中止的那一轮）。这里改成先终止、等它真正关闭再开新的。
+			local dap_run = dap.run
+			dap.run = function(config, opts)
+				opts = opts or {}
+				local active = dap.session()
+				if
+					active
+					and not active.closed
+					-- 只处理 java-debug：attach 类会话（Python/C++ 远程）不能预先杀掉目标
+					and active.config.type == "java"
+					and (opts.new == false or (opts.new == nil and active.config.name == config.name))
+				then
+					dap.terminate()
+					vim.wait(10000, function()
+						return dap.session() == nil
+					end, 100)
+					active = dap.session()
+				end
+				reap_dap_terminals(active and active.term_buf or nil)
+				patch_java_adapter_timeout()
+				return dap_run(config, opts)
+			end
+
+			-- 会话结束后立刻收尸，不留僵尸 JVM 占着终端（下一轮才能干净复用）
+			for _, event in ipairs({ "event_terminated", "event_exited", "disconnect" }) do
+				dap.listeners.after[event]["dap.terminal-reap"] = function(session)
+					local buf = session and session.term_buf
+					if buf then
+						vim.schedule(function()
+							reap_terminal_job(buf)
+						end)
+					end
+				end
+			end
+
+			-- 池里已经有 buffer 时 nvim-dap 会跳过 terminal_win_cmd，但没跳过时也要靠它
+			-- 清一遍（同时也算一层保险）。
 			local console_win_cmd = dap.defaults.fallback.terminal_win_cmd
 			if type(console_win_cmd) == "function" then
 				dap.defaults.fallback.terminal_win_cmd = function(config)
 					local buf = console_win_cmd(config)
-					if type(buf) == "number" and vim.api.nvim_buf_is_valid(buf) then
-						local job = vim.b[buf].terminal_job_id
-						if
-							vim.bo[buf].buftype == "terminal"
-							and job
-							and job > 0
-							and vim.fn.jobwait({ job }, 0)[1] == -1
-						then
-							vim.fn.jobstop(job)
-							vim.fn.jobwait({ job }, 1000)
-						end
-						vim.bo[buf].modified = false
+					if type(buf) == "number" then
+						reap_terminal_job(buf)
 					end
 					return buf
 				end
