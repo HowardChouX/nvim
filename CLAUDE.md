@@ -202,26 +202,41 @@ Keymaps:
   panel; `q` closes the whole panel. Content buffers keep dapui's own `<CR>`
   (`expand`: unfold a scope, jump to a stack frame), so folding the panel never
   competes with expanding variables.
-- A folded panel keeps 1 line of content (`COLLAPSED_HEIGHT`) and sets the
-  window variable `panel_collapsed`, which makes
-  `core.windows.enforce_panel_size()` skip its minimum-height clamp; when only
-  one panel is left expanded it gets `panel_full` so the max-height cap does not
-  squeeze the freed rows back onto the folded panels. Empty panels also fold by
-  themselves, but only on the delayed passes (`120/500/1200ms`, because dapui
-  fetches scopes/variables asynchronously), and they unfold again as soon as
-  they have content.
+- Folding a panel **closes its content window** — a Neovim window cannot be 0
+  rows tall, so shrinking it always leaves one content line under the title;
+  closing is the only way to end up with just the title row. The freed rows are
+  redistributed to the remaining panels, and unfolding recreates the window
+  under that panel's title window via `belowright 1split`, then writes it back
+  into `dapui.windows.layouts[1].opened_wins[<index>]` / `win_bufs` so dapui's
+  own resize/close keep working. Because the column is a full-height vertical
+  split, at least one content window must stay open (the bottom-most one is
+  forced open); otherwise the whole column collapses and the title rows get
+  stretched. The panel that absorbs the leftover rows — the only expanded one,
+  or the last one when every panel hits its max-height cap — gets the window
+  variable `panel_full`, which makes `core.windows.enforce_panel_size()` skip
+  its max-height clamp.
+- `dapui.windows.layouts[*].set_win_size` / `set_area_size` are wrapped to skip
+  invalid windows: dapui's `layout:resize()` does not check whether its element
+  windows still exist, so any `dapui.open()` after folding would otherwise
+  error on the closed window.
+- Empty panels fold themselves (and unfold as soon as they have content, since
+  the element buffer keeps receiving dapui's renders while unwindowed), but
+  only on the delayed passes (`120/500/1200ms`, because dapui fetches
+  scopes/variables asynchronously).
 - Folding is persisted in `dapui-layout.json` under `collapsed` and is flushed
   immediately when toggled (not on the 600ms write debounce), so it survives
   panel close and Neovim restarts. Titles are created/refreshed by
   `ensure_title` / `update_titles`, removed by `close_titles` before
   `dapui.close()`, and a `WinClosed` autocmd drops a title whose content window
   died and recreates one that was closed on its own.
-- Heights are applied by temporarily clearing `winfixheight` and setting them
-  top-down, leaving the bottom-most window to take the remainder — with
-  `winfixheight` on, Neovim grows a window by stealing from the one above and
-  shrinks it by giving to the one below, so naive per-window resizing fights
-  itself. The interleaved title rows are pulled back to 1 line bottom-up after
-  each pass; alternating the two passes converges in 2-3 rounds.
+- Column heights are applied with `winfixheight` left on, which makes Neovim
+  grow a window by taking rows from the one above and shrink it by giving rows
+  to the one below. The setter therefore runs two passes — grow from the bottom
+  up, then shrink from the top down — and converges in two rounds; the topmost
+  window is never set explicitly, its height follows from the total. Row counts
+  are computed from all column windows (titles are 1 row, contents share the
+  rest), so a title that got stretched by a window resize is reclaimed
+  automatically.
 
 ## External requirements
 

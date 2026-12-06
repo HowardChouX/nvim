@@ -250,9 +250,7 @@ function M.enforce_panel_size()
 			if vim.api.nvim_win_get_width(win) < min.width then
 				pcall(vim.api.nvim_win_set_width, win, min.width)
 			end
-			-- 用户手动折叠的面板（dapui 侧栏标题行）只留 2 行，不再撑回最小高度。
-			-- 标记是窗口变量 'panel_collapsed'，由 lua/plugins/dap.lua 的折叠逻辑维护。
-			if not vim.w[win].panel_collapsed and vim.api.nvim_win_get_height(win) < min.height then
+			if vim.api.nvim_win_get_height(win) < min.height then
 				pcall(vim.api.nvim_win_set_height, win, min.height)
 			end
 		end
