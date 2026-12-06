@@ -184,6 +184,44 @@ Keymaps:
 - Python configs: Launch file / Launch file with arguments / Attach to remote.
 - C/C++ configs: Compile and debug current file / Launch executable / Attach to
   process. "Compile and debug" builds with `-g -O0` into `./build/`.
+- DAP panel layout is remembered: the left sidebar width, the bottom panel
+  height, the Scopes/Stacks/Breakpoints height split, and which of the three
+  panels are collapsed are stored as screen ratios / flags in
+  `stdpath("state")/dapui-layout.json` and re-applied every time `dapui.open()`
+  runs (so drag-resized panels survive closing the panel and restarting
+  Neovim). Delete that file to fall back to the defaults in
+  `lua/plugins/dap.lua`. Sizes are clamped with `core.windows.panel_limits()`
+  before being applied, and the per-element split is only recorded between
+  panels that are expanded and have content (otherwise the collapsed
+  title-height ratios would overwrite the real split).
+- Left DAP panels have a **real 1-line title window** above each content window
+  (`lua/plugins/dap.lua`: filetype `dapui_title`, buffer `dapui-title-<key>`).
+  A `winbar` would be the natural place for the title, but it is a statusline
+  row — the cursor can never enter it, so Enter-on-title is impossible there.
+  With the cursor on the title, `<CR>` (or double-click) folds/unfolds that
+  panel; `q` closes the whole panel. Content buffers keep dapui's own `<CR>`
+  (`expand`: unfold a scope, jump to a stack frame), so folding the panel never
+  competes with expanding variables.
+- A folded panel keeps 1 line of content (`COLLAPSED_HEIGHT`) and sets the
+  window variable `panel_collapsed`, which makes
+  `core.windows.enforce_panel_size()` skip its minimum-height clamp; when only
+  one panel is left expanded it gets `panel_full` so the max-height cap does not
+  squeeze the freed rows back onto the folded panels. Empty panels also fold by
+  themselves, but only on the delayed passes (`120/500/1200ms`, because dapui
+  fetches scopes/variables asynchronously), and they unfold again as soon as
+  they have content.
+- Folding is persisted in `dapui-layout.json` under `collapsed` and is flushed
+  immediately when toggled (not on the 600ms write debounce), so it survives
+  panel close and Neovim restarts. Titles are created/refreshed by
+  `ensure_title` / `update_titles`, removed by `close_titles` before
+  `dapui.close()`, and a `WinClosed` autocmd drops a title whose content window
+  died and recreates one that was closed on its own.
+- Heights are applied by temporarily clearing `winfixheight` and setting them
+  top-down, leaving the bottom-most window to take the remainder — with
+  `winfixheight` on, Neovim grows a window by stealing from the one above and
+  shrinks it by giving to the one below, so naive per-window resizing fights
+  itself. The interleaved title rows are pulled back to 1 line bottom-up after
+  each pass; alternating the two passes converges in 2-3 rounds.
 
 ## External requirements
 

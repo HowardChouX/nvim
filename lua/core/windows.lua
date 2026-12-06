@@ -78,6 +78,15 @@ local FIXED_BUF_PANELS = {
 	["dapui_watches"] = true,
 }
 
+--- 查询某个面板 filetype 的尺寸限制（在别处恢复“记忆的尺寸”时复用同一套上下限）。
+---@param ft string
+---@return { width: integer, height: integer }|nil min
+---@return number|nil max_height_ratio
+---@return number|nil max_width_ratio
+function M.panel_limits(ft)
+	return PANEL_MIN[ft], PANEL_MAX_HEIGHT[ft], PANEL_MAX_WIDTH[ft]
+end
+
 --- 给固定内容的面板窗口打开 'winfixbuf'（Neovim 0.12+）
 function M.protect_panel_bufs()
 	for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
@@ -241,12 +250,15 @@ function M.enforce_panel_size()
 			if vim.api.nvim_win_get_width(win) < min.width then
 				pcall(vim.api.nvim_win_set_width, win, min.width)
 			end
-			if vim.api.nvim_win_get_height(win) < min.height then
+			-- 用户手动折叠的面板（dapui 侧栏标题行）只留 2 行，不再撑回最小高度。
+			-- 标记是窗口变量 'panel_collapsed'，由 lua/plugins/dap.lua 的折叠逻辑维护。
+			if not vim.w[win].panel_collapsed and vim.api.nvim_win_get_height(win) < min.height then
 				pcall(vim.api.nvim_win_set_height, win, min.height)
 			end
 		end
 
-		local max_height_ratio = PANEL_MAX_HEIGHT[ft]
+		-- 唯一展开的 dapui 侧栏（其余栏被手动折叠）要负责填满整列，不受上限约束
+		local max_height_ratio = not vim.w[win].panel_full and PANEL_MAX_HEIGHT[ft]
 		if max_height_ratio and item.height < max_height then
 			local limit = math.max(min and min.height or 1, math.floor(total_lines * max_height_ratio + 0.5))
 			if vim.api.nvim_win_get_height(win) > limit then

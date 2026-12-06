@@ -232,6 +232,111 @@ return {
 			local dapui = require("dapui")
 			local win_util = require("core.windows")
 
+			-- ---- 面板布局记忆 ---------------------------------------------------
+			-- 拖动分屏调过的宽高、左侧三栏高度比例都会写进 state 目录，下次打开 dapui
+			-- （包括重启 nvim 之后）沿用上次的尺寸，而不是回到写死的默认比例。
+			-- 全部按“占屏幕的比例”存储：换了显示器/改了大小的终端也不会把面板撑出屏幕。
+			local layout_file = vim.fs.joinpath(vim.fn.stdpath("state"), "dapui-layout.json")
+			local layout = {
+				left_width = 0.25,
+				bottom_height = 0.28,
+				elements = { scopes = 0.45, stacks = 0.30, breakpoints = 0.25 },
+			}
+			local default_elements = { scopes = 0.45, stacks = 0.30, breakpoints = 0.25 }
+			-- 手动折叠的栏（key -> true）。折叠后只留标题行，高度分给展开的栏。
+			local collapsed_panels = {}
+			-- 折叠后内容窗口的高度。标题在独立窗口里，内容窗口没有 winbar，留 1 行即可。
+			local COLLAPSED_HEIGHT = 1
+			-- 每个面板的标题行：独立 buffer + 1 行窗口（光标能停在上面按 <Enter>）。
+			local title_ns = vim.api.nvim_create_namespace("dapui_left_titles")
+			local title_bufs, title_wins = {}, {}
+			-- 面板内容窗口 -> 它的标题窗口，窗口被关掉时用来一起收拾
+			local content_titles = {}
+			local close_titles -- 前向声明：close_all_dap 在它定义之前就要用
+			local titles_closing = false
+
+			local function round_ratio(value)
+				return math.floor(value * 10000 + 0.5) / 10000
+			end
+
+			local function load_layout()
+				local ok, lines = pcall(vim.fn.readfile, layout_file)
+				if not ok or #lines == 0 then
+					return
+				end
+				local decoded, data = pcall(vim.json.decode, table.concat(lines, "\n"))
+				if not decoded or type(data) ~= "table" then
+					return
+				end
+				local function pick(value, fallback, min, max)
+					if type(value) ~= "number" or value ~= value then
+						return fallback
+					end
+					return math.max(min, math.min(max, value))
+				end
+				layout.left_width = pick(data.left_width, layout.left_width, 0.08, 0.5)
+				layout.bottom_height = pick(data.bottom_height, layout.bottom_height, 0.06, 0.5)
+				local elements = type(data.elements) == "table" and data.elements or {}
+				for key, fallback in pairs(default_elements) do
+					layout.elements[key] = pick(elements[key], fallback, 0.05, 0.9)
+				end
+				local collapsed = type(data.collapsed) == "table" and data.collapsed or {}
+				for key in pairs(default_elements) do
+					collapsed_panels[key] = collapsed[key] == true or nil
+				end
+			end
+
+			local save_timer = nil
+
+			local function close_timer(timer)
+				pcall(function()
+					timer:stop()
+					timer:close()
+				end)
+			end
+
+			local function flush_layout()
+				if save_timer then
+					close_timer(save_timer)
+					save_timer = nil
+				end
+				local dir = vim.fs.dirname(layout_file)
+				if vim.fn.isdirectory(dir) == 0 then
+					pcall(vim.fn.mkdir, dir, "p")
+				end
+				-- 折叠状态跟着一起存：下次打开面板时保持“记住的折叠方式”
+				local collapsed = {}
+				for key, value in pairs(collapsed_panels) do
+					if value then
+						collapsed[key] = true
+					end
+				end
+				layout.collapsed = next(collapsed) ~= nil and collapsed or nil
+				local encoded_ok, encoded = pcall(vim.json.encode, layout)
+				if encoded_ok then
+					pcall(vim.fn.writefile, { encoded }, layout_file)
+				end
+			end
+
+			-- 拖动分隔线会连发很多次 WinResized，合并成一次 600ms 后的写盘。
+			local function schedule_save()
+				if save_timer then
+					close_timer(save_timer)
+					save_timer = nil
+				end
+				local timer = vim.uv.new_timer()
+				save_timer = timer
+				timer:start(600, 0, function()
+					close_timer(timer)
+					if save_timer == timer then
+						save_timer = nil
+					end
+					vim.schedule(flush_layout)
+				end)
+			end
+
+			load_layout()
+
 			-- 面板尺寸按屏幕比例计算，避免固定列数在分屏时把编辑器/面板挤坏。
 			-- 左侧按 VS Code 调试侧栏的比例排三个独立面板（Scopes / Stacks / Breakpoints）；
 			-- 没有内容的面板折叠到标题高度。底部只开 REPL，Console 作为标签切换。
@@ -256,18 +361,19 @@ return {
 				layouts = {
 					{
 						elements = {
-							{ id = "scopes", size = 0.45 },
-							{ id = "stacks", size = 0.30 },
-							{ id = "breakpoints", size = 0.25 },
+							{ id = "scopes", size = layout.elements.scopes },
+							{ id = "stacks", size = layout.elements.stacks },
+							{ id = "breakpoints", size = layout.elements.breakpoints },
 						},
 						-- dapui 约定：size < 1 视为占屏幕列数的比例（>= 1 才是固定列数），
 						-- 所以这里写比例而不是写死列数，窄屏/分屏时不会把代码区挤没。
-						size = 0.25,
+						-- 具体比例取上次记住的值（见上方 layout 表）。
+						size = layout.left_width,
 						position = "left",
 					},
 					{
 						elements = { { id = "repl", size = 1 } },
-						size = 0.28,
+						size = layout.bottom_height,
 						position = "bottom",
 					},
 				},
@@ -350,6 +456,86 @@ return {
 				end
 			end
 
+			local function buf_empty(buf)
+				for _, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
+					if line:find("%S") then
+						return false
+					end
+				end
+				return true
+			end
+
+			--- 把当前面板窗口的实际尺寸记下来（拖动分屏、<C-w>=、终端尺寸变化后调用）。
+			local function capture_layout()
+				find_wins()
+				local changed = false
+
+				local left_win
+				for _, p in ipairs(dap_left_panels) do
+					local win = dap_wins[p.key]
+					if win and vim.api.nvim_win_is_valid(win) then
+						left_win = win
+						break
+					end
+				end
+				if left_win then
+					local ratio = round_ratio(vim.api.nvim_win_get_width(left_win) / math.max(vim.o.columns, 1))
+					if ratio ~= layout.left_width then
+						layout.left_width = ratio
+						changed = true
+					end
+				end
+
+				local bottom_win = dap_wins.bottom
+				if bottom_win and vim.api.nvim_win_is_valid(bottom_win) then
+					local ratio = round_ratio(vim.api.nvim_win_get_height(bottom_win) / math.max(vim.o.lines, 1))
+					if ratio ~= layout.bottom_height then
+						layout.bottom_height = ratio
+						changed = true
+					end
+				end
+
+				-- 高度比例只在“展开且有内容”的栏之间记录：折叠成标题行的栏会把比例拉偏。
+				local heights, total, recordable = {}, 0, 0
+				for _, p in ipairs(dap_left_panels) do
+					local win = dap_wins[p.key]
+					if win and vim.api.nvim_win_is_valid(win) then
+						if collapsed_panels[p.key] or buf_empty(vim.api.nvim_win_get_buf(win)) then
+							heights[p.key] = 0
+						else
+							heights[p.key] = vim.api.nvim_win_get_height(win)
+							total = total + heights[p.key]
+							recordable = recordable + 1
+						end
+					end
+				end
+				if recordable >= 2 and total > 0 then
+					-- 只调整“参与记录”的栏，并把它们的权重总量保持不变：
+					-- 折叠/空着的栏权重不被动，展开后比例才不会整体漂移。
+					local weight_mass = 0
+					for _, p in ipairs(dap_left_panels) do
+						if (heights[p.key] or 0) > 0 then
+							weight_mass = weight_mass + (layout.elements[p.key] or p.weight)
+						end
+					end
+					if weight_mass > 0 then
+						for _, p in ipairs(dap_left_panels) do
+							if (heights[p.key] or 0) > 0 then
+								local ratio = round_ratio(weight_mass * heights[p.key] / total)
+								if ratio ~= layout.elements[p.key] then
+									layout.elements[p.key] = ratio
+									changed = true
+								end
+							end
+						end
+					end
+				end
+
+				if changed then
+					schedule_save()
+				end
+			end
+
 			local function any_panel_open()
 				for win in pairs(dap_panel_wins) do
 					if vim.api.nvim_win_is_valid(win) then
@@ -363,8 +549,11 @@ return {
 				if dap_ui_busy then
 					return
 				end
+				-- 关掉就找不到窗口了，先把当前尺寸记下来
+				capture_layout()
 				dap_ui_busy = true
 				win_util.run_from_main_window(function()
+					close_titles()
 					dapui.close()
 				end)
 				dap_wins = {}
@@ -380,67 +569,432 @@ return {
 				end
 			end
 
-			local function buf_empty(buf)
-				for _, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
-					if line:find("%S") then
-						return false
-					end
+			local function mark_collapsed(win, collapsed)
+				if not (win and vim.api.nvim_win_is_valid(win)) then
+					return
 				end
-				return true
+				if collapsed then
+					vim.w[win].panel_collapsed = true
+				elseif vim.w[win].panel_collapsed ~= nil then
+					pcall(vim.api.nvim_win_del_var, win, "panel_collapsed")
+				end
 			end
 
-			--- 按 VS Code 的比例分配左侧高度；空面板只占标题高度。
-			local function decorate_left()
+			--- 标题行文字：折叠时 ▶，展开时 ▼。
+			local function set_title_text(p, buf)
+				local collapsed = collapsed_panels[p.key]
+				local text = (collapsed and "▶ " or "▼ ") .. p.title
+				vim.bo[buf].modifiable = true
+				vim.api.nvim_buf_set_lines(buf, 0, -1, false, { text })
+				vim.bo[buf].modifiable = false
+				vim.api.nvim_buf_clear_namespace(buf, title_ns, 0, -1)
+				vim.api.nvim_buf_set_extmark(buf, title_ns, 0, 0, {
+					end_col = #text,
+					hl_group = "Title",
+				})
+			end
+
+			local set_panel_collapsed -- 前向声明：标题行的 <Enter> 映射要用到
+
+			local function title_buffer(p)
+				local buf = title_bufs[p.key]
+				if buf and vim.api.nvim_buf_is_valid(buf) then
+					return buf
+				end
+				buf = vim.api.nvim_create_buf(false, true)
+				pcall(vim.api.nvim_buf_set_name, buf, "dapui-title-" .. p.key)
+				vim.bo[buf].buftype = "nofile"
+				vim.bo[buf].bufhidden = "hide"
+				vim.bo[buf].swapfile = false
+				vim.bo[buf].filetype = "dapui_title"
+				vim.bo[buf].modifiable = false
+				title_bufs[p.key] = buf
+
+				local function toggle()
+					set_panel_collapsed(p.key)
+				end
+				local desc = "折叠/展开 " .. p.title
+				vim.keymap.set("n", "<CR>", toggle, { buffer = buf, silent = true, desc = desc })
+				vim.keymap.set("n", "<2-LeftMouse>", toggle, { buffer = buf, silent = true, desc = desc })
+				vim.keymap.set("n", "q", function()
+					close_all_dap()
+				end, { buffer = buf, silent = true, desc = "关闭 DAP 面板" })
+				return buf
+			end
+
+			--- 保证面板上方有一个 1 行标题窗口（没有就创建），并刷新文字。
+			local function ensure_title(p)
+				local content = dap_wins[p.key]
+				if not (content and vim.api.nvim_win_is_valid(content)) then
+					return nil
+				end
+				local buf = title_buffer(p)
+				local win = title_wins[p.key]
+				if not (win and vim.api.nvim_win_is_valid(win)) then
+					local created
+					vim.api.nvim_win_call(content, function()
+						vim.cmd("aboveleft 1split")
+						created = vim.api.nvim_get_current_win()
+					end)
+					win = created
+					if not (win and vim.api.nvim_win_is_valid(win)) then
+						return nil
+					end
+					title_wins[p.key] = win
+					content_titles[content] = win
+				end
+				vim.wo[win].winfixheight = true
+				vim.wo[win].winfixwidth = true
+				vim.wo[win].winbar = ""
+				vim.wo[win].number = false
+				vim.wo[win].relativenumber = false
+				vim.wo[win].signcolumn = "no"
+				vim.wo[win].foldcolumn = "0"
+				vim.wo[win].statuscolumn = ""
+				vim.wo[win].wrap = false
+				vim.wo[win].cursorline = false
+				vim.wo[win].winfixbuf = false
+				if vim.api.nvim_win_get_buf(win) ~= buf then
+					pcall(vim.api.nvim_win_set_buf, win, buf)
+				end
+				vim.wo[win].winfixbuf = true
+				if vim.api.nvim_win_get_height(win) ~= 1 then
+					pcall(vim.api.nvim_win_set_height, win, 1)
+				end
+				set_title_text(p, buf)
+				return win
+			end
+
+			--- 建立/刷新所有标题行（内容窗口还没出现时跳过）。
+			local function update_titles()
+				find_wins()
+				for _, p in ipairs(dap_left_panels) do
+					ensure_title(p)
+				end
+			end
+
+			--- 关掉所有标题行窗口（dapui.close 之前调用）。
+			function close_titles()
+				titles_closing = true
+				for key, win in pairs(title_wins) do
+					title_wins[key] = nil
+					if win and vim.api.nvim_win_is_valid(win) then
+						pcall(vim.api.nvim_win_close, win, true)
+					end
+				end
+				titles_closing = false
+				content_titles = {}
+			end
+
+			--- 在 [min, max] 之间按权重分配行数。
+			--- max 取 core.windows 的屏幕比例上限：折叠掉一栏后剩下的空间可能让某栏超上限，
+			--- 超了会被 enforce_panel_size 压回去、行数甩给邻居，看起来像布局乱跳。
+			---@param items { key: string, weight: number, min: integer, ft: string }[]
+			---@param space integer 可用总行数
+			---@return table<string, integer> key -> 行数
+			local function distribute_heights(items, space)
+				local n = #items
+				local heights, limits, capped = {}, {}, {}
+				for i, item in ipairs(items) do
+					heights[item.key] = item.min
+					local _, max_ratio = win_util.panel_limits(item.ft)
+					-- 只剩一栏展开时它就是整列的填充者，不应该再被“最多占半屏”的
+					-- 上限压回去（否则省下的空间只能落到被折叠的标题行上）。
+					limits[i] = (n > 1 and max_ratio)
+							and math.max(item.min, math.floor(vim.o.lines * max_ratio + 0.5))
+						or math.huge
+				end
+
+				local fixed, open_space = 0, space
+				for _ = 1, n do
+					-- 每轮都用“本轮还没封顶的权重之和”来分，封顶后再下一轮重新分剩余空间
+					local round_weight = 0
+					for i, item in ipairs(items) do
+						if not capped[i] then
+							round_weight = round_weight + item.weight
+						end
+					end
+					if round_weight <= 0 or open_space <= 0 then
+						break
+					end
+					local changed = false
+					for i, item in ipairs(items) do
+						if not capped[i] then
+							local h = math.floor(open_space * item.weight / round_weight + 0.5)
+							if h > limits[i] then
+								capped[i] = true
+								heights[item.key] = limits[i]
+								fixed = fixed + limits[i]
+								changed = true
+							else
+								heights[item.key] = math.max(item.min, h)
+							end
+						end
+					end
+					if not changed then
+						break
+					end
+					open_space = space - fixed
+				end
+
+				-- 四舍五入的零头补给最后一栏没封顶的栏，保证刚好铺满
+				local used, last = 0, nil
+				for i, item in ipairs(items) do
+					used = used + heights[item.key]
+					if not capped[i] then
+						last = item
+					end
+				end
+				if last then
+					heights[last.key] = math.max(last.min, heights[last.key] + (space - used))
+				end
+				return heights
+			end
+
+			--- 把 height 目标套到左侧栏上。
+			--- nvim_win_set_height 会牵连相邻窗口，而且 winfixheight 打开时牵连方向是反的
+			--- （变大抢上面、变小给下面）。所以这里临时关掉 winfixheight、自上而下逐个设置，
+			--- 最下面那一栏不设置：它的高度由剩余空间自动决定，正好等于目标值。
+			--- 标题行夹在各栏之间，会被“变小给下面”的规则顺手撑大，所以每轮之后
+			--- 自底向上把它们压回 1 行；两种操作交替 2~3 轮即可收敛。
+			---@param order string[] 从上到下的面板 key
+			---@param heights table<string, integer> key -> 目标行数
+			local function apply_heights(order, heights)
+				local wins, saved = {}, {}
+				for _, key in ipairs(order) do
+					local win = dap_wins[key]
+					if win and vim.api.nvim_win_is_valid(win) then
+						table.insert(wins, { key = key, win = win })
+						saved[win] = vim.wo[win].winfixheight
+						vim.wo[win].winfixheight = false
+					end
+				end
+				if #wins == 0 then
+					return
+				end
+
+				local titles = {}
+				for _, key in ipairs(order) do
+					local win = title_wins[key]
+					if win and vim.api.nvim_win_is_valid(win) then
+						table.insert(titles, win)
+					end
+				end
+
+				for _ = 1, 4 do
+					local changed = false
+					for i = 1, #wins - 1 do
+						local item = wins[i]
+						local target = heights[item.key]
+						if target and vim.api.nvim_win_is_valid(item.win)
+							and vim.api.nvim_win_get_height(item.win) ~= target
+						then
+							pcall(vim.api.nvim_win_set_height, item.win, target)
+							changed = true
+						end
+					end
+					-- 标题行被牵连变大就压回 1 行（自底向上，让多余的行数落到最下面的栏）
+					for i = #titles, 1, -1 do
+						local win = titles[i]
+						if vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_height(win) ~= 1 then
+							pcall(vim.api.nvim_win_set_height, win, 1)
+							changed = true
+						end
+					end
+					if not changed then
+						break
+					end
+				end
+
+				for win, value in pairs(saved) do
+					if vim.api.nvim_win_is_valid(win) then
+						vim.wo[win].winfixheight = value
+					end
+				end
+			end
+
+			--- 按记忆的比例拆分左侧栏高度。
+			--- 手动折叠的栏（以及 collapse_empty 时内容为空的栏）只留标题行，
+			--- 省下的行数按记忆比例分给展开的栏。
+			---@param collapse_empty? boolean 内容为空的面板是否也压成标题行（只在暂停后调用）
+			local function layout_left_column(collapse_empty)
+				find_wins()
+				local order, heights, expanded, total = {}, {}, {}, 0
+				for _, p in ipairs(dap_left_panels) do
+					local win = dap_wins[p.key]
+					if win and vim.api.nvim_win_is_valid(win) then
+						table.insert(order, p.key)
+						total = total + vim.api.nvim_win_get_height(win)
+						local shrink = collapsed_panels[p.key] == true
+							or (collapse_empty == true and buf_empty(vim.api.nvim_win_get_buf(win)))
+						mark_collapsed(win, shrink)
+						if shrink then
+							heights[p.key] = COLLAPSED_HEIGHT
+						else
+							table.insert(expanded, {
+								key = p.key,
+								weight = layout.elements[p.key] or p.weight,
+								min = p.min,
+								ft = p.ft,
+							})
+						end
+					end
+				end
+				if total == 0 or #order == 0 then
+					return
+				end
+
+				if #expanded == 0 and #order > 0 then
+					-- 三栏全折叠时左列依然是满屏的竖分屏，总得有一栏吃掉剩余行数。
+					-- 直接把最下面那一栏当成展开，避免“箭头显示折叠、却占满整列”的矛盾状态。
+					local key = order[#order]
+					for _, p in ipairs(dap_left_panels) do
+						if p.key == key then
+							collapsed_panels[key] = nil
+							mark_collapsed(dap_wins[key], false)
+							heights[key] = nil
+							table.insert(expanded, { key = key, weight = 1, min = p.min, ft = p.ft })
+						end
+					end
+				end
+
+				-- 只有一栏展开时它要吃掉整列剩余空间，让 core.windows 别再按上限压制它
+				for _, p in ipairs(dap_left_panels) do
+					local win = dap_wins[p.key]
+					if win and vim.api.nvim_win_is_valid(win) then
+						local solo = #expanded == 1 and expanded[1].key == p.key
+						if solo then
+							vim.w[win].panel_full = true
+						elseif vim.w[win].panel_full ~= nil then
+							pcall(vim.api.nvim_win_del_var, win, "panel_full")
+						end
+					end
+				end
+
+				local remaining = total
+				for _, height in pairs(heights) do
+					remaining = remaining - height
+				end
+				if #expanded > 0 and remaining >= #expanded * 2 then
+					for key, height in pairs(distribute_heights(expanded, remaining)) do
+						heights[key] = height
+					end
+				end
+				apply_heights(order, heights)
+			end
+
+			--- 折叠状态变化后的统一收尾：重排高度、刷新标题行、写盘。
+			local function refresh_left_panels()
+				layout_left_column(false)
+				update_titles()
+				schedule_save()
+			end
+
+			--- 折叠/展开左侧某个面板（state 为 nil 时取反）。
+			---@param key string "scopes" | "stacks" | "breakpoints"
+			---@param state? boolean
+			function set_panel_collapsed(key, state)
+				if state == nil then
+					state = not collapsed_panels[key]
+				end
+				collapsed_panels[key] = state and true or nil
+				refresh_left_panels()
+				-- 折叠状态立即落盘：不受 600ms 写盘防抖影响，异常退出也不会丢
+				flush_layout()
+			end
+
+			--- 把记忆的尺寸套到刚打开的面板上（列宽、底部高度、左侧三栏高度比例、折叠状态）。
+			local function apply_layout()
+				find_wins()
+
+				local left_win
+				for _, p in ipairs(dap_left_panels) do
+					local win = dap_wins[p.key]
+					if win and vim.api.nvim_win_is_valid(win) then
+						left_win = win
+						break
+					end
+				end
+				if left_win then
+					local min, _, max_ratio = win_util.panel_limits("dapui_scopes")
+					local cols = math.max(vim.o.columns, 1)
+					local hi = max_ratio and math.floor(cols * max_ratio + 0.5) or cols
+					local lo = min and min.width or 1
+					local width = math.floor(layout.left_width * cols + 0.5)
+					pcall(vim.api.nvim_win_set_width, left_win, math.max(lo, math.min(hi, width)))
+				end
+
+				local bottom_win = dap_wins.bottom
+				if bottom_win and vim.api.nvim_win_is_valid(bottom_win) then
+					local ft = vim.bo[vim.api.nvim_win_get_buf(bottom_win)].filetype
+					local min, max_ratio = win_util.panel_limits(ft)
+					local lines = math.max(vim.o.lines, 1)
+					local hi = max_ratio and math.floor(lines * max_ratio + 0.5) or lines
+					local lo = min and min.height or 1
+					local height = math.floor(layout.bottom_height * lines + 0.5)
+					pcall(vim.api.nvim_win_set_height, bottom_win, math.max(lo, math.min(hi, height)))
+				end
+
+				-- 这里不折叠空面板：刚打开时 Scopes/Stacks 还是空的，压到标题行之后
+				-- 等真正停住就再也长不回来了。手动折叠过的栏按记忆保持折叠。
+				update_titles()
+				layout_left_column(false)
+			end
+
+			--- 分配左侧高度：手动折叠的栏留标题行；暂停后内容为空的栏也留标题行。
+			---@param collapse_empty? boolean 是否把内容为空的栏压成标题行（等 dapui 渲染完再调）
+			local function decorate_left(collapse_empty)
 				find_wins()
 				remember_panel_wins()
-				local total = 0
-				local present = {}
+				local present, stuck = 0, false
 				for _, p in ipairs(dap_left_panels) do
 					local win = dap_wins[p.key]
 					if win and vim.api.nvim_win_is_valid(win) then
 						tune_win(win, true)
-						vim.wo[win].winbar = "%#Title# " .. p.title .. " %*"
-						total = total + vim.api.nvim_win_get_height(win)
-						if not buf_empty(vim.api.nvim_win_get_buf(win)) then
-							table.insert(present, p)
+						vim.wo[win].winbar = ""
+						ensure_title(p)
+						local filled = not buf_empty(vim.api.nvim_win_get_buf(win))
+						if filled then
+							present = present + 1
+						end
+						-- 之前因为“还空着”被折叠、现在已经有内容的栏，要自然展开
+						if filled and vim.w[win].panel_collapsed and not collapsed_panels[p.key] then
+							stuck = true
 						end
 					end
 				end
-				if total == 0 then
+				if present == 0 then
 					return
 				end
 
-				local collapsed = #present < #dap_left_panels
+				if stuck then
+					layout_left_column(false)
+					return
+				end
+				if present == #dap_left_panels or not collapse_empty then
+					return
+				end
+
 				local session = dap.session()
-				-- 只有活动会话且正在暂停时才重排高度；会话结束后保留现状，避免把三个面板
-				-- 都压成标题后剩余空间全被某一个窗口吃掉。
-				if not collapsed or not session or not session.stopped_thread_id then
-					return
+				-- 只有活动会话且正在暂停时才把空面板压成标题行；会话结束后保留现状，
+				-- 避免把三个面板都压成标题后剩余空间全被某一个窗口吃掉。
+				if session and session.stopped_thread_id then
+					layout_left_column(true)
 				end
+			end
 
-				local remaining = total
-				for _, p in ipairs(dap_left_panels) do
-					if not vim.tbl_contains(present, p) then
-						pcall(vim.api.nvim_win_set_height, dap_wins[p.key], p.min)
-						remaining = remaining - p.min
-					end
-				end
-
-				local weight = 0
-				for _, p in ipairs(present) do
-					weight = weight + p.weight
-				end
-				local used = 0
-				for i, p in ipairs(present) do
-					local h
-					if i == #present then
-						h = remaining - used
-					else
-						h = math.floor(remaining * p.weight / weight + 0.5)
-						used = used + h
-					end
-					pcall(vim.api.nvim_win_set_height, dap_wins[p.key], math.max(p.min, h))
-				end
+			--- dapui 的变量/调用栈是异步拉回来的，所以分几个时间点重排：
+			--- 120ms 只修标题行和“有内容却还折叠”的栏，500ms 之后才折叠空栏。
+			local function schedule_decorate()
+				vim.defer_fn(function()
+					decorate_left(false)
+				end, 120)
+				vim.defer_fn(function()
+					decorate_left(true)
+				end, 500)
+				vim.defer_fn(function()
+					decorate_left(true)
+				end, 1200)
 			end
 
 			local function show_bottom(index)
@@ -484,16 +1038,93 @@ return {
 					if win and vim.api.nvim_win_is_valid(win) then
 						tune_win(win, true)
 						bind_close_key(vim.api.nvim_win_get_buf(win))
-						vim.wo[win].winbar = "%#Title# " .. p.title .. " %*"
+						vim.wo[win].winbar = ""
+						ensure_title(p)
 					end
 				end
 				if dap_wins.bottom then
 					show_bottom(default_bottom or 1)
 					bind_bottom_keys()
 				end
+				-- 套用上次记住的尺寸（dapui 打开时用的是 setup 里写死的默认比例）
+				apply_layout()
 				-- 等 dapui 把变量/断点/调用栈渲染完再决定是否折叠
-				vim.defer_fn(decorate_left, 120)
+				schedule_decorate()
 			end
+
+			-- ---- 尺寸变化的记录 ------------------------------------------------
+			-- 拖动分隔线 / <C-w>= / 终端尺寸变化都会触发 WinResized。
+			-- 延后一拍再记录：core.windows 的 enforce_panel_size 也在 WinResized 上跑，
+			-- 要等它把越界的宽高压回上限，存下来的才是最终生效的尺寸。
+			local capture_timer = nil
+			local function schedule_capture()
+				if capture_timer then
+					close_timer(capture_timer)
+					capture_timer = nil
+				end
+				local timer = vim.uv.new_timer()
+				capture_timer = timer
+				timer:start(150, 0, function()
+					close_timer(timer)
+					if capture_timer == timer then
+						capture_timer = nil
+					end
+					vim.schedule(capture_layout)
+				end)
+			end
+
+			local layout_group = vim.api.nvim_create_augroup("UserDapLayout", { clear = true })
+			vim.api.nvim_create_autocmd("WinResized", {
+				group = layout_group,
+				desc = "记住 DAP 面板的窗口尺寸",
+				callback = schedule_capture,
+			})
+			vim.api.nvim_create_autocmd("VimLeavePre", {
+				group = layout_group,
+				desc = "退出前把 DAP 面板尺寸写盘",
+				callback = function()
+					capture_layout()
+					flush_layout()
+				end,
+			})
+			-- 面板内容窗口被关掉（:q / 插件整理布局）时，它的标题行不能留在那里
+			vim.api.nvim_create_autocmd("WinClosed", {
+				group = layout_group,
+				desc = "面板关闭后清理它的标题行",
+				callback = function(ev)
+					local win = tonumber(ev.match)
+					if not win then
+						return
+					end
+					local title_win = content_titles[win]
+					if not title_win then
+						local orphan = false
+						for key, tw in pairs(title_wins) do
+							if tw == win then
+								title_wins[key] = nil
+								orphan = true
+							end
+						end
+						-- 标题行被单独关掉（:q 等）时补回来，避免面板没标题、无法折叠
+						if orphan and not titles_closing then
+							vim.schedule(function()
+								update_titles()
+								layout_left_column(false)
+							end)
+						end
+						return
+					end
+					content_titles[win] = nil
+					for key, tw in pairs(title_wins) do
+						if tw == title_win then
+							title_wins[key] = nil
+						end
+					end
+					if vim.api.nvim_win_is_valid(title_win) then
+						pcall(vim.api.nvim_win_close, title_win, true)
+					end
+				end,
+			})
 
 			-- nvim-dap-ui 会把自带的 Console buffer 复用为 integratedTerminal 的终端。
 			-- 复用时有两个坑：
@@ -547,15 +1178,15 @@ return {
 			end
 			-- 每次停住 / 断点变化后重算标题与折叠高度（空面板只留标题行）。
 			dap.listeners.after.event_stopped["dapui_layout"] = function()
-				vim.defer_fn(decorate_left, 120)
+				schedule_decorate()
 			end
 			for _, event in ipairs({ "event_terminated", "event_exited", "event_breakpoint" }) do
 				dap.listeners.after[event]["dapui_layout"] = function()
-					vim.defer_fn(decorate_left, 120)
+					schedule_decorate()
 				end
 			end
 			dap.listeners.after.setBreakpoints["dapui_layout"] = function()
-				vim.defer_fn(decorate_left, 120)
+				schedule_decorate()
 			end
 			-- 会话结束后不自动关闭 dapui：保留左侧栏和 console / REPL 输出，
 			-- 方便复盘测试结果；需要收起时按 <leader>du（dapui.toggle）。
